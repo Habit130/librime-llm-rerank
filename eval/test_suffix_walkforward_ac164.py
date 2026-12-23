@@ -363,13 +363,16 @@ class DriverFixtureTest(unittest.TestCase):
         self.assertNotIn("/Users/", serialized)
 
     def test_live_backup_is_refused(self):
+        temp = tempfile.mkdtemp(prefix="ac164_refused_")
+        self.addCleanup(lambda: shutil.rmtree(temp, ignore_errors=True))
+        dirs = ["--work-dir", temp, "--artifact-dir", temp]
         with mock.patch.object(wf_runner, "take_snapshot") as take, \
                 mock.patch.object(wf_runner, "current_code_sha",
                                   return_value="b" * 40):
-            status = wf_runner.main(["--delivery", "ac164"])
+            status = wf_runner.main(["--delivery", "ac164", *dirs])
         self.assertEqual(status, 3)
         take.assert_not_called()
-        self.assertEqual(ac164_runner.main([]), 3)
+        self.assertEqual(ac164_runner.main(dirs), 3)
 
     def test_unpinned_real_snapshot_is_contract_failure(self):
         facts = _synthetic_with_split()

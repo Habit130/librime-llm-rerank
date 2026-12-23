@@ -751,11 +751,13 @@ class DriverFixtureEndToEndTest(unittest.TestCase):
         self.assertEqual(report["terminal"]["remaining"], 3000 - total)
 
     def test_driver_missing_snapshot_fails_closed(self):
+        temp = tempfile.mkdtemp(prefix="ac162_missing_")
+        self.addCleanup(lambda: shutil.rmtree(temp, ignore_errors=True))
         with mock.patch.object(census_runner, "current_code_sha",
                                return_value="b" * 40):
             status = census_runner.main([
                 "--fixture", "--snapshot", "/nonexistent/snapshot.sqlite3",
-                "--work-dir", tempfile.mkdtemp(prefix="ac162_missing_")])
+                "--work-dir", temp, "--artifact-dir", temp])
         self.assertEqual(status, 3)
 
     def test_driver_routes_census_faults_to_blocker_channel(self):
