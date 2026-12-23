@@ -22,6 +22,7 @@ DAEMON_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DAEMON_DIR)
 
 import cli  # noqa: E402
+import rebuild_operation  # noqa: E402
 from operations import OperationStore  # noqa: E402
 
 
@@ -72,11 +73,19 @@ class DetachDuringStartTest(unittest.TestCase):
             os.environ, {"SQUIRREL_SEMANTIC_MEMORY_ROOT": self.root})
         environment.start()
         self.addCleanup(environment.stop)
-        # Reading the live identity needs the native helper: no store exists.
-        identity = mock.patch.object(cli, "_read_clear_identity",
-                                     return_value=None)
-        identity.start()
-        self.addCleanup(identity.stop)
+        # What the commands read before they create the operation needs the
+        # native helper, a backup or a configured representation.
+        for target, name, value in (
+                (cli, "_read_clear_identity", None),
+                (cli, "_read_restore_plan", (None, None, {
+                    "backup_id": "b1",
+                    "hlc_high_water": {"physical_ms": 1, "logical": 0}})),
+                (rebuild_operation.RebuildSpec, "preview", {
+                    "refuse": None, "build_id": "g1",
+                    "already_current": False})):
+            patch = mock.patch.object(target, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
         previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         self.addCleanup(signal.signal, signal.SIGINT, previous)
 
@@ -86,6 +95,11 @@ class DetachDuringStartTest(unittest.TestCase):
         yield "migrate", ["migrate", "--json"]
         yield "clear", ["clear", "--yes", "--expect-store-epoch", "",
                         "--json"]
+        yield "restore", ["restore", "--json", "--yes", "--expect-no-store",
+                          "--discard-current", "--from",
+                          os.path.join(self.root, "backup.zip")]
+        yield "rebuild", ["rebuild", "--json"]
+        yield "rebuild", ["rebuild", "--json", "--wait"]
 
     def assert_detached(self, kind, argv, executor, stderr):
         store = OperationStore(self.root)
@@ -106,15 +120,36 @@ class DetachDuringStartTest(unittest.TestCase):
 
     def test_interrupt_right_after_the_started_line(self):
         for kind, argv in self.commands():
-            with self.subTest(kind=kind):
+            with self.subTest(argv=argv):
                 self.assert_detached(kind, argv, StandInExecutor(),
                                      InterruptingStream(kind))
 
     def test_interrupt_while_the_executor_is_spawned(self):
         for kind, argv in self.commands():
-            with self.subTest(kind=kind):
+            with self.subTest(argv=argv):
                 self.assert_detached(kind, argv, StandInExecutor(interrupt),
                                      io.StringIO())
+
+    def test_interrupt_while_a_retry_executor_is_spawned(self):
+        with mock.patch.object(cli.subprocess, "Popen", StandInExecutor()), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(0, cli.main(["rebuild", "--json"]))
+        operation_id, = OperationStore(self.root).list_ids()
+        for extra in ([], ["--wait"]):
+            with self.subTest(extra=extra):
+                executor = StandInExecutor(interrupt)
+                stderr = io.StringIO()
+                with mock.patch.object(cli.subprocess, "Popen", executor), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(stderr):
+                    code = cli.main(["rebuild", "--retry", "g1", "--json"]
+                                    + extra)
+                self.assertEqual(130, code, stderr.getvalue())
+                argv, = executor.argvs
+                self.assertEqual(["--retry", operation_id], argv[-2:])
+                self.assertIn("detached from operation %s" % operation_id,
+                              stderr.getvalue())
 
 
 class DeferredSigintTest(unittest.TestCase):

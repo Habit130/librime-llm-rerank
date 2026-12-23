@@ -1123,12 +1123,7 @@ def _cmd_clear(args, paths):
                 alive_grace = None
             time_module.sleep(0.25)
     except KeyboardInterrupt:
-        current = store.load(operation_id)
-        print("interrupted: detached from operation %s (state %s, phase %s); "
-              "the clear continues in the background, this is not a cancel"
-              % (operation_id, current["state"], current["phase"]),
-              file=sys.stderr)
-        return 130
+        return _report_detached(store, operation_id, "clear")
     except OperationError as error:
         return _store_operation_error(error, mode)
     except OSError as error:
@@ -1203,6 +1198,36 @@ class _DeferredSigint:
             raise KeyboardInterrupt
 
 
+def _report_detached(store, operation_id, noun):
+    """Say that Ctrl-C only detached; returns the exit code."""
+    current = store.load(operation_id)
+    print("interrupted: detached from operation %s (state %s, phase %s); "
+          "the %s continues in the background, this is not a cancel"
+          % (operation_id, current["state"], current["phase"], noun),
+          file=sys.stderr)
+    return 130
+
+
+def _start_detached_operation(store, operation_id, mode, noun, interrupts,
+                              extra_argv=()):
+    """Spawn the detached executor without observing it. Returns None, or
+    the exit code when the spawn failed or Ctrl-C detached meanwhile."""
+    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "squirrel-semantic-memory")
+    try:
+        interrupts.spawn([sys.executable, entry, "operation", "run"]
+                         + list(extra_argv) + [operation_id])
+        interrupts.deliver()
+    except KeyboardInterrupt:
+        return _report_detached(store, operation_id, noun)
+    except OSError as error:
+        return _store_operation_error(
+            OperationError("executor_start_failed", phase="cli",
+                           retryable=True, cause={"error": error.strerror}),
+            mode)
+    return None
+
+
 def _watch_detached_operation(store, operation_id, emit, mode, noun,
                               extra_argv=(), interrupts=None):
     """Spawn the detached executor and observe the persistent record until
@@ -1255,12 +1280,7 @@ def _watch_detached_operation(store, operation_id, emit, mode, noun,
                 alive_grace = None
             time_module.sleep(0.25)
     except KeyboardInterrupt:
-        current = store.load(operation_id)
-        print("interrupted: detached from operation %s (state %s, phase %s); "
-              "the %s continues in the background, this is not a cancel"
-              % (operation_id, current["state"], current["phase"], noun),
-              file=sys.stderr)
-        return None, 130
+        return None, _report_detached(store, operation_id, noun)
     except OperationError as error:
         _store_operation_error(error, mode)
         return None, 2
@@ -2035,20 +2055,12 @@ def _resume_operation(store, args, mode, operation_id):
     spawned and the CLI returns once the build job is durable (spec #43:
     默认在 build job 持久化后返回).
     """
-    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "squirrel-semantic-memory")
     if not args.wait:
-        try:
-            subprocess.Popen(
-                [sys.executable, entry, "operation", "run", "--retry",
-                 operation_id],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError as error:
-            return _store_operation_error(
-                OperationError("executor_start_failed", phase="cli",
-                               retryable=True,
-                               cause={"error": error.strerror}), mode)
+        failure_code = _start_detached_operation(
+            store, operation_id, mode, "rebuild", _DeferredSigint(),
+            extra_argv=("--retry",))
+        if failure_code is not None:
+            return failure_code
         if args.json:
             print(_json_dump({
                 "operation_version": OPERATION_VERSION,
@@ -2196,6 +2208,7 @@ def _cmd_rebuild(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id + build id must be observable before any build
         # work, but stdout must stay exactly one versioned terminal
@@ -2217,20 +2230,12 @@ def _cmd_rebuild(args, paths):
     # Spec #43: 默认在 build job 持久化后返回 -- spawn the detached
     # executor and return immediately; only `--wait` observes the progress
     # (interrupting the wait detaches, never cancels -- the durable build
-    # continues).
-    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "squirrel-semantic-memory")
-    try:
-        subprocess.Popen(
-            [sys.executable, entry, "operation", "run", operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as error:
-        return _store_operation_error(
-            OperationError("executor_start_failed", phase="cli",
-                           retryable=True, cause={"error": error.strerror}),
-            mode)
+    # continues). The watcher spawns the one executor itself.
     if not args.wait:
+        failure_code = _start_detached_operation(
+            store, operation_id, mode, "rebuild", interrupts)
+        if failure_code is not None:
+            return failure_code
         if args.json:
             print(_json_dump({
                 "operation_version": OPERATION_VERSION,
@@ -2248,7 +2253,8 @@ def _cmd_rebuild(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "rebuild")
+        store, operation_id, emit, mode, "rebuild",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
