@@ -70,6 +70,7 @@ jobs:
           tar -xjf "${RIME_DEPS_ARCHIVE}" -C librime
 
       - name: Build plugin, native helper and C++ suite
+        id: build
         working-directory: librime
         run: |
           cmake -B build \
@@ -96,6 +97,7 @@ jobs:
           ctest --output-on-failure -R '^llm_rerank_test$'
 
       - name: Run daemon suite with the native helper
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: librime/plugins/llm-rerank
         run: |
           brew install python@3.11
