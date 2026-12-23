@@ -135,7 +135,10 @@ together. `ci` builds arm64 only; the release builds and verifies a universal dy
 
 `agov-risk` passes a sensitive change only with habit's approval on that head, and rejects every
 submodule pointer or symbolic link change. `agov template` generates its workflow and
-`.github/CODEOWNERS`; regenerate both together with the `agov` policy, never by hand.
+`.github/CODEOWNERS`, so never edit them by hand. Its input is the ignored file
+`.local-work/agov-adoption/spec.json` in the registered main checkout. To extend the sensitive list,
+an agent adds the path there, regenerates both files into a sensitive PR, and prepares the matching
+policy; habit approves the PR and authorizes registering the policy again.
 
 ## Actions secrets
 

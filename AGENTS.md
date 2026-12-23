@@ -44,7 +44,8 @@ Sensitive paths are `agov`'s built-in ones, such as `.github/`, `.claude/` and `
 this repository's own: the input archive, the fact store and recorder, daemon control, deployment
 and maintenance operations, and the scripts that verify the plugin. `.github/CODEOWNERS` lists them
 all. A new file of one of these kinds is a sensitive change too, even before the list names it:
-deliver it the same way, and add it to the list in that PR.
+deliver it the same way and name it in the PR, so habit can have the list extended. The list is
+generated: `docs/agents/build.md` says from what.
 
 ## Hard limits
 
