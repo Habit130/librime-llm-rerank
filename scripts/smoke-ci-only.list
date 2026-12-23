@@ -2,6 +2,7 @@
 # fact_store_tool or a Git checkout.
 daemon/test_backup.py
 daemon/test_clear.py
+daemon/test_cli_detach.py
 daemon/test_cli.py
 daemon/test_compat.py
 daemon/test_linear_projection.py

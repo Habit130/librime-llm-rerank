@@ -96,8 +96,10 @@ Paths are overridable for tests and headless use:
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1065,6 +1067,7 @@ def _cmd_clear(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id must be observable before any destructive work,
         # but stdout must stay exactly one versioned terminal document so a
@@ -1086,17 +1089,15 @@ def _cmd_clear(args, paths):
     # Observe the persistent record; Ctrl-C only detaches (exit 130) while
     # the detached executor keeps running. If the executor died without
     # reaching a terminal state, report it instead of waiting forever. The
-    # try encloses the executor spawn itself so a SIGINT can never kill
-    # this process before the observation loop takes over.
+    # interrupt held back since the announcement is delivered inside the
+    # try, once the executor exists.
     import time as time_module
     last_seq = 0
     alive_grace = None
-    executor = None
     try:
-        executor = subprocess.Popen(
-            [sys.executable, entry, "operation", "run", operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+        executor = interrupts.spawn(
+            [sys.executable, entry, "operation", "run", operation_id])
+        interrupts.deliver()
         while True:
             current = store.load(operation_id)
             for entry in current["log"][last_seq:]:
@@ -1158,8 +1159,52 @@ def _cmd_clear(args, paths):
 # backup create / verify
 # ---------------------------------------------------------------------------
 
+class _DeferredSigint:
+    """Holds back Ctrl-C until the detached executor exists.
+
+    An operation is announced before its executor starts. An interrupt in
+    between would leave the record queued with nothing to run it, while the
+    CLI reports that it continues in the background. A caller creates this
+    before it announces the operation and passes it to the code that spawns
+    the executor. A handler, unlike a blocked signal, is not inherited by the
+    executor. An ignored SIGINT stays ignored.
+    """
+
+    def __init__(self):
+        self._pending = False
+        self._previous = None
+        if (threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGINT)
+                is signal.default_int_handler):
+            self._previous = signal.signal(signal.SIGINT, self._defer)
+
+    def _defer(self, _signum, _frame):
+        self._pending = True
+
+    def spawn(self, argv):
+        """Start the executor in its own session and return its process.
+
+        Restores SIGINT either way. The caller then calls `deliver` once it
+        holds the process.
+        """
+        try:
+            return subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            if self._previous is not None:
+                signal.signal(signal.SIGINT, self._previous)
+                self._previous = None
+
+    def deliver(self):
+        """Raise the KeyboardInterrupt that was held back, if any."""
+        if self._pending:
+            self._pending = False
+            raise KeyboardInterrupt
+
+
 def _watch_detached_operation(store, operation_id, emit, mode, noun,
-                              extra_argv=()):
+                              extra_argv=(), interrupts=None):
     """Spawn the detached executor and observe the persistent record until
     it reaches a terminal state or `blocked`. Ctrl-C only detaches (exit
     130); the executor keeps running. Returns (record, None) on a terminal
@@ -1167,19 +1212,21 @@ def _watch_detached_operation(store, operation_id, emit, mode, noun,
 
     ``extra_argv`` appends executor arguments before the operation id
     (e.g. ``("--retry",)`` for an explicit retry of a blocked rebuild).
+    ``interrupts`` is the `_DeferredSigint` the caller created before it
+    announced the operation.
     """
     import time as time_module
     entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "squirrel-semantic-memory")
     last_seq = 0
     alive_grace = None
-    executor = None
+    if interrupts is None:
+        interrupts = _DeferredSigint()
     try:
-        executor = subprocess.Popen(
+        executor = interrupts.spawn(
             [sys.executable, entry, "operation", "run"]
-            + list(extra_argv) + [operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+            + list(extra_argv) + [operation_id])
+        interrupts.deliver()
         while True:
             current = store.load(operation_id)
             for entry in current["log"][last_seq:]:
@@ -1309,6 +1356,7 @@ def _cmd_backup_create(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id must be observable before any snapshot work, but
         # stdout must stay exactly one versioned terminal document so a
@@ -1330,7 +1378,8 @@ def _cmd_backup_create(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "backup create")
+        store, operation_id, emit, mode, "backup create",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
@@ -1386,6 +1435,7 @@ def _cmd_migrate(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         print(_json_line({
             "operation_version": OPERATION_VERSION,
@@ -1401,7 +1451,8 @@ def _cmd_migrate(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "migrate")
+        store, operation_id, emit, mode, "migrate",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
@@ -1712,6 +1763,7 @@ def _cmd_restore(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         print(_json_line({
             "operation_version": OPERATION_VERSION,
@@ -1729,7 +1781,8 @@ def _cmd_restore(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "restore")
+        store, operation_id, emit, mode, "restore",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
