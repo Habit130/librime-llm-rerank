@@ -130,8 +130,8 @@ The product checks run on push only, so a commit gets each of them once; `agov` 
 commit carries two checks with the same required name. The run on a `master` push is the
 post-merge smoke check.
 
-`ci` and `release.yml` pin the same librime, dependency archive and predict revisions; change them
-together. `ci` builds arm64 only; the release builds and verifies a universal dylib.
+`ci` and `release.yml` pin the same librime, dependency archive and predict revisions, and the same
+numpy, pypinyin and PyYAML versions; change them together. `ci` builds arm64 only; the release builds and verifies a universal dylib.
 
 `agov-risk` passes a sensitive change only with habit's approval on that head, and rejects every
 submodule pointer or symbolic link change. `agov template` generates its workflow and

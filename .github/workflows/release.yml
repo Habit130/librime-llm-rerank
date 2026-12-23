@@ -39,6 +39,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       NUMPY_PIN: "2.2.6"
       PYPINYIN_PIN: "0.55.0"
+      PYYAML_PIN: "6.0.2"
     steps:
       - name: Set Xcode version
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -47,6 +48,8 @@ jobs:
 
       - name: Checkout plugin source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Checkout librime at pinned revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -55,6 +58,7 @@ jobs:
           ref: ${{ env.RIME_GIT_SHA }}
           path: librime
           submodules: recursive
+          persist-credentials: false
 
       - name: Checkout librime-predict (C++ test dependency)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -62,6 +66,7 @@ jobs:
           repository: rime/librime-predict
           ref: ${{ env.PREDICT_GIT_SHA }}
           path: librime/plugins/predict
+          persist-credentials: false
 
       - name: Install checksummed Boost headers
         working-directory: librime
@@ -77,18 +82,11 @@ jobs:
           echo "${RIME_DEPS_SHA256}  ${RIME_DEPS_ARCHIVE}" | shasum -a 256 -c -
           tar -xjf "${RIME_DEPS_ARCHIVE}" -C librime
 
-      - name: Install plugin into librime build tree
-        run: |
-          mkdir -p librime/plugins/llm-rerank
-          git archive HEAD | tar -x -C librime/plugins/llm-rerank
-
-      - name: Install model-free Python gates
-        run: |
-          python3 -m venv .venv-release
-          .venv-release/bin/pip install "numpy==${NUMPY_PIN}" "pypinyin==${PYPINYIN_PIN}"
-
-      - name: Run daemon and eval suites
-        run: scripts/run-model-free-gates.sh .venv-release/bin/python
+      - name: Checkout plugin into the librime tree
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: librime/plugins/llm-rerank
+          persist-credentials: false
 
       - name: Configure
         working-directory: librime
@@ -116,7 +114,22 @@ jobs:
 
       - name: Run C++ suite
         working-directory: librime/build
-        run: ctest --output-on-failure -R '^llm_rerank_test$'
+        run: |
+          # The archive tests bind a Unix socket, whose path is limited to 104 bytes.
+          LLM_RERANK_ARCHIVE_WORKSPACE="$(cd "$(mktemp -d /tmp/archive.XXXXXX)" && pwd -P)"
+          export LLM_RERANK_ARCHIVE_WORKSPACE
+          ctest --output-on-failure -R '^llm_rerank_test$'
+
+      # After the build, and inside the librime tree: the daemon suite runs the
+      # native fact_store_tool from librime/build.
+      - name: Run daemon and eval suites
+        working-directory: librime/plugins/llm-rerank
+        run: |
+          brew install python@3.11
+          "$(brew --prefix python@3.11)/bin/python3.11" -m venv "${RUNNER_TEMP}/venv"
+          "${RUNNER_TEMP}/venv/bin/pip" install \
+            "numpy==${NUMPY_PIN}" "pypinyin==${PYPINYIN_PIN}" "PyYAML==${PYYAML_PIN}"
+          scripts/run-model-free-gates.sh "${RUNNER_TEMP}/venv/bin/python"
 
       - name: Verify artifact
         run: |

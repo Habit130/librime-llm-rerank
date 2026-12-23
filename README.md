@@ -30,10 +30,11 @@ in `lib/rime-plugins/`.
 Tagging this repo with `v*` runs `.github/workflows/release.yml`, which builds
 a universal (arm64 + x86_64) `librime-llm-rerank.dylib` against the pinned
 librime revision used by Squirrel. Before attaching the dylib to the GitHub
-Release the workflow runs the model-free daemon and eval suites, builds with
-`BUILD_TEST=ON`, installs a pinned `rime/librime-predict` checkout so the C++
-prediction e2e can run, runs `llm_rerank_test`, and fails closed unless
-`lipo` reports both `arm64` and `x86_64`. A failed gate publishes no asset.
+Release the workflow installs a pinned `rime/librime-predict` checkout so the
+C++ prediction e2e can run, builds with `BUILD_TEST=ON`, runs
+`llm_rerank_test`, then the model-free daemon and eval suites, which need the
+built `fact_store_tool`, and fails closed unless `lipo` reports both `arm64`
+and `x86_64`. A failed gate publishes no asset.
 The fingerprint, permission, path, and evidence limits of that gate are in
 `docs/model-free-gates.md`.
 Actions are pinned to commit SHAs; Boost and the librime deps archive are
