@@ -48,6 +48,8 @@ jobs:
 
       - name: Checkout plugin source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Checkout librime at pinned revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -56,6 +58,7 @@ jobs:
           ref: ${{ env.RIME_GIT_SHA }}
           path: librime
           submodules: recursive
+          persist-credentials: false
 
       - name: Checkout librime-predict (C++ test dependency)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -63,6 +66,7 @@ jobs:
           repository: rime/librime-predict
           ref: ${{ env.PREDICT_GIT_SHA }}
           path: librime/plugins/predict
+          persist-credentials: false
 
       - name: Install checksummed Boost headers
         working-directory: librime
