@@ -1489,15 +1489,19 @@ class CoordinatorSeamTest(EnvTest):
         machine.request_stop()
         self.assertTrue(machine.wait_idle(5.0))
         fired = {"count": 0}
+        done = threading.Event()
 
         def complete(target_epoch):
             fired["count"] += 1
             fired["epoch"] = target_epoch
             self.assertIsNotNone(machine.snapshot())
+            done.set()
 
         machine.rebuild("e1", complete)
         snapshot = machine.ensure_caught_up()
         self.assertEqual(snapshot.store_epoch, "e1")
+        # The worker publishes the snapshot first and calls back after it.
+        self.assertTrue(done.wait(5.0))
         self.assertEqual(fired["count"], 1)
         self.assertEqual(fired["epoch"], "e1")
 

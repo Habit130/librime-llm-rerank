@@ -1,12 +1,17 @@
 # Build and verification
 
-Repository-owned commands and historical evidence from the initial v1 inspection
-for governance Initialize, issue #96,
-against `e95f50a42769f1895636b6c4380f1dd5e300a2dc`. Commands ran in disposable
-worktrees of a separate clone, not the original checkout or live Rime data.
-Failing commands below are recorded facts, not waivers or changes to the product
-gate. This delivery changes no product code, dependency/build configuration or
-release CI.
+Build and test commands, with the results observed in November 2026 (#96) at
+`e95f50a42769f1895636b6c4380f1dd5e300a2dc`. Commands ran in disposable worktrees of a
+separate clone, not the original checkout or live Rime data. Failing commands below are
+recorded facts, not waivers or changes to the product gate.
+
+## Everyday checks
+
+- `scripts/smoke.sh` runs in about half a minute with Homebrew's Python 3.11 and no installed
+  packages. `agov` runs it as the local required check. New test modules join it by default; list
+  one in `scripts/smoke-ci-only.list` only when it needs a package, the native helper or a Git
+  checkout.
+- The `ci` workflow runs the complete C++, daemon and eval suites on every branch push.
 
 ## Runtime and isolation
 
@@ -14,7 +19,7 @@ Read `docs/model-free-gates.md` before treating a run as the inherited model-fre
 gate: it owns the exact runtime, native-helper pairing, fingerprint, permissions,
 deployment-path, evidence and optional-skip requirements.
 
-The default `python3` observed during Initialize was Python 3.9.6 / SQLite 3.54.0.
+The default `python3` observed then was Python 3.9.6 / SQLite 3.54.0.
 The available `python3.11` was Python 3.11.15 / SQLite 3.53.3, matching that runbook.
 Its isolated eval environment was prepared successfully with:
 
@@ -31,7 +36,7 @@ native `fact_store_tool`, the host's dictionary/console or real model weights.
 
 Run from the plugin root unless a host directory is explicitly named.
 
-| Command | Initialize result |
+| Command | Result |
 | --- | --- |
 | `python3 -m unittest discover -s eval -p 'test_*.py'` | **Working:** 721 tests, four optional MLX batch-scorer skips; ResourceWarnings, no failures. |
 | `eval/.venv/bin/python -m unittest discover -s eval -p 'test_*.py'` | **Working:** same 721 tests and four optional skips on the pinned runtime. |
@@ -68,7 +73,7 @@ fixture changes into an unrelated delivery.
 
 ## Commands that failed or could not start
 
-| Command | Initialize result and cause |
+| Command | Result and cause |
 | --- | --- |
 | `scripts/run-model-free-gates.sh` | **Failing:** daemon discovery ran 1062 tests with six failures, 182 errors and 13 optional MLX skips. The standalone tree lacks the paired native `fact_store_tool`; fact-maintenance fixtures cannot complete. The script exits before eval. |
 | `scripts/run-model-free-gates.sh eval/.venv/bin/python` | **Failing:** the same counts on Python 3.11.15 / SQLite 3.53.3. Matching Python/SQLite does not replace the missing native helper. Eval was run separately and passed; that is not a full-gate pass. |
@@ -110,53 +115,32 @@ needs the pinned sibling predict plugin and `build_predict`.
 These host build/reconfigure commands were **not run**: the isolated plugin
 checkout has no Squirrel/librime host. They were not incorrectly launched from
 the plugin root. Real-model scoring/training, private snapshots and live
-deployment/install commands were also **not run**. Initialize neither opens
-habit's live data/models nor enables capture or launchd registration.
+deployment/install commands were also **not run**. No check here opens habit's live
+data/models or enables capture or launchd registration.
 
 ## CI
 
 | Workflow / job | Trigger and filters | Required status |
 | --- | --- | --- |
-| Release / `build` | Push of a `v*` tag, or manual `workflow_dispatch`; no PR trigger. | Not eligible: it does not run/report on every PR. |
-| governance-gate / `governance-gate` | Every PR into `master` on opened, edited, synchronize and reopened; `pull_request_target`, no path filter; reads the default-branch workflow/tree, not PR code. | The model's fixed required check after habit runs the owner script. |
-| merge-watch / `merge-watch` | Push to `master`, plus completion of other workflows on `master`; excludes its own completion. | Audit only, never a required check. |
+| ci / `plugin-native`, `plugin-eval` | Every branch push, `master` included, without a path filter. | Required. |
+| Governance risk / `agov-risk` | Every branch push. Reads the pushed range without running project code. | Required. |
+| Release / `build` | Push of a `v*` tag, or manual `workflow_dispatch`. | Not required: it doesn't run on branches. |
 
-Release CI installs checksummed/pinned host dependencies and the predict sibling,
-runs model-free Python suites, builds the plugin/native tests/helper, runs the
-C++ suite and verifies a universal dylib before publishing. Its trigger/config
-is unchanged by governance Initialize. There is no product build/test smoke
-check on default-branch pushes; a green merge-watch audit is not such a smoke
-check. The approved additional required-check list is empty.
+The product checks run on push only, so a commit gets each of them once; `agov` stops when one
+commit carries two checks with the same required name. The run on a `master` push is the
+post-merge smoke check.
+
+`ci` and `release.yml` pin the same librime, dependency archive and predict revisions; change them
+together. `ci` builds arm64 only; the release builds and verifies a universal dylib.
+
+`agov-risk` passes a sensitive change only with habit's approval on that head, and rejects every
+submodule pointer or symbolic link change. `agov template` generates its workflow and
+`.github/CODEOWNERS`, so never edit them by hand. Its input is the ignored file
+`.local-work/agov-adoption/spec.json` in the registered main checkout. To extend the sensitive list,
+an agent adds the path there, regenerates both files into a sensitive PR, and prepares the matching
+policy; habit approves the PR and authorizes registering the policy again.
 
 ## Actions secrets
 
-No workflow uses a custom Actions secret. GitHub provides the automatic
-`GITHUB_TOKEN` / `github.token`; no credential provisioning or secret write is
-needed for this delivery. Only habit writes Actions secrets, as `AGENTS.md`
-specifies.
-
-## Initialize v2 verification and merged-commit smoke
-
-Issue #96 predetermines this local smoke because there is no default-branch
-product build/test job. From an isolated checkout of the exact commit merging
-PR #97, run:
-
-```sh
-/usr/bin/python3 /Users/habit/.agents/skills/govern-repository/scripts/govern.py compare --worktree .
-bash -n .github/governance/owner.sh
-python3 -m unittest discover -s eval -p 'test_*.py'
-```
-
-Prerequisites: the installed released-v2 generator in OpenCode or Claude Code,
-Bash, and a Python environment able to run complete eval discovery. The
-historical runtime and dependency preparation above provide the baseline;
-record the actual runtime for each run. Success requires version 2 with empty
-comparison differences, successful shell syntax validation and complete eval
-discovery with no failures/errors, accounting for any conditional skips under
-the authoritative model-free runbook. A failed or unavailable command leaves
-Initialize incomplete. Record results against the actual merge SHA on #96.
-
-This is governance/eval smoke, not native-build, model, deployment or capture
-certification. PR verification and Merge watch are not merged-commit product
-evidence; Release dispatch is not a substitute. The preceding v1 command
-inventory remains historical evidence, not proof of this v2 head or its merge.
+No workflow uses a custom Actions secret. GitHub provides the automatic `GITHUB_TOKEN` /
+`github.token`. Only habit writes Actions secrets.

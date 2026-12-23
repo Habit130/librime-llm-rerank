@@ -10,7 +10,7 @@ tickets are issues #17–#22 in that repository. New issues and progress trackin
 for this repository live in
 [Habit130/librime-llm-rerank](https://github.com/Habit130/librime-llm-rerank/issues);
 the Squirrel issues remain historical design references. Agent workflow is
-defined in `AGENTS.md` and `docs/agents/`.
+defined in `AGENTS.md`.
 
 ## Install
 

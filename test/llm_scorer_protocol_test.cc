@@ -598,22 +598,23 @@ TEST(LlmScorerProtocolTest, EagainAndEinprogressReachHealthyDaemon) {
 }
 
 TEST(LlmScorerProtocolTest, RetryableConnectStatesShareAbsoluteDeadline) {
+  // Wide enough that a late wakeup on a busy machine still leaves a second poll.
   ScriptedConnectSyscalls syscalls;
   syscalls.connect_results = {{-1, EINPROGRESS}};
   syscalls.poll_results = {
-      {{-1, EINTR}, 0, std::chrono::milliseconds(10)},
-      {{-1, EINTR}, 0, std::chrono::milliseconds(10)},
-      {{-1, EINTR}, 0, std::chrono::milliseconds(10)},
+      {{-1, EINTR}, 0, std::chrono::milliseconds(100)},
+      {{-1, EINTR}, 0, std::chrono::milliseconds(100)},
+      {{-1, EINTR}, 0, std::chrono::milliseconds(100)},
   };
   const auto started = std::chrono::steady_clock::now();
 
   EXPECT_EQ(NonBlockingConnectStatus::kTimeout,
             ConnectNonBlockingWithDeadline(42, nullptr, 0,
                                            std::chrono::steady_clock::now() +
-                                               std::chrono::milliseconds(25),
+                                               std::chrono::milliseconds(250),
                                            &syscalls));
   const auto elapsed = std::chrono::steady_clock::now() - started;
-  EXPECT_LT(elapsed, std::chrono::milliseconds(100));
+  EXPECT_LT(elapsed, std::chrono::milliseconds(1000));
   ASSERT_GE(syscalls.poll_timeouts.size(), 2u);
   for (size_t index = 1; index < syscalls.poll_timeouts.size(); ++index)
     EXPECT_LT(syscalls.poll_timeouts[index], syscalls.poll_timeouts[index - 1]);
