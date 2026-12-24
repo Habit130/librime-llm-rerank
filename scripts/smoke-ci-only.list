@@ -1,0 +1,31 @@
+# Test modules that scripts/smoke.sh leaves to CI: they need numpy, PyYAML, the native
+# fact_store_tool or a Git checkout.
+daemon/test_backup.py
+daemon/test_clear.py
+daemon/test_cli_detach.py
+daemon/test_cli.py
+daemon/test_compat.py
+daemon/test_linear_projection.py
+daemon/test_migrate.py
+daemon/test_personal_experiment_activation.py
+daemon/test_restore.py
+daemon/test_status.py
+eval/test_actionable_milestone_census.py
+eval/test_calibration.py
+eval/test_candidate_conditioned_benchmark.py
+eval/test_fast_oracle.py
+eval/test_grid.py
+eval/test_hnswlib_ann.py
+eval/test_personal_lora_eval_objective.py
+eval/test_personal_lora_pilot_runner.py
+eval/test_personal_lora_train_objective.py
+eval/test_personal_lora_train_runner.py
+eval/test_prefix_hn_census.py
+eval/test_production_config_lock.py
+eval/test_public_layer_b.py
+eval/test_shortlist.py
+eval/test_suffix_walkforward_ac164.py
+eval/test_suffix_walkforward.py
+eval/test_train_linear_projection.py
+eval/test_usearch_ann.py
+eval/test_walkforward.py

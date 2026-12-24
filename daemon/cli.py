@@ -96,8 +96,10 @@ Paths are overridable for tests and headless use:
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1065,6 +1067,7 @@ def _cmd_clear(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id must be observable before any destructive work,
         # but stdout must stay exactly one versioned terminal document so a
@@ -1086,17 +1089,15 @@ def _cmd_clear(args, paths):
     # Observe the persistent record; Ctrl-C only detaches (exit 130) while
     # the detached executor keeps running. If the executor died without
     # reaching a terminal state, report it instead of waiting forever. The
-    # try encloses the executor spawn itself so a SIGINT can never kill
-    # this process before the observation loop takes over.
+    # interrupt held back since the announcement is delivered inside the
+    # try, once the executor exists.
     import time as time_module
     last_seq = 0
     alive_grace = None
-    executor = None
     try:
-        executor = subprocess.Popen(
-            [sys.executable, entry, "operation", "run", operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+        executor = interrupts.spawn(
+            [sys.executable, entry, "operation", "run", operation_id])
+        interrupts.deliver()
         while True:
             current = store.load(operation_id)
             for entry in current["log"][last_seq:]:
@@ -1122,12 +1123,7 @@ def _cmd_clear(args, paths):
                 alive_grace = None
             time_module.sleep(0.25)
     except KeyboardInterrupt:
-        current = store.load(operation_id)
-        print("interrupted: detached from operation %s (state %s, phase %s); "
-              "the clear continues in the background, this is not a cancel"
-              % (operation_id, current["state"], current["phase"]),
-              file=sys.stderr)
-        return 130
+        return _report_detached(store, operation_id, "clear")
     except OperationError as error:
         return _store_operation_error(error, mode)
     except OSError as error:
@@ -1158,8 +1154,82 @@ def _cmd_clear(args, paths):
 # backup create / verify
 # ---------------------------------------------------------------------------
 
-def _watch_detached_operation(store, operation_id, emit, mode, noun,
+class _DeferredSigint:
+    """Holds back Ctrl-C until the detached executor exists.
+
+    An operation is announced before its executor starts. An interrupt in
+    between would leave the record queued with nothing to run it, while the
+    CLI reports that it continues in the background. A caller creates this
+    before it announces the operation and passes it to the code that spawns
+    the executor. A handler, unlike a blocked signal, is not inherited by the
+    executor. An ignored SIGINT stays ignored.
+    """
+
+    def __init__(self):
+        self._pending = False
+        self._previous = None
+        if (threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGINT)
+                is signal.default_int_handler):
+            self._previous = signal.signal(signal.SIGINT, self._defer)
+
+    def _defer(self, _signum, _frame):
+        self._pending = True
+
+    def spawn(self, argv):
+        """Start the executor in its own session and return its process.
+
+        Restores SIGINT either way. The caller then calls `deliver` once it
+        holds the process.
+        """
+        try:
+            return subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            if self._previous is not None:
+                signal.signal(signal.SIGINT, self._previous)
+                self._previous = None
+
+    def deliver(self):
+        """Raise the KeyboardInterrupt that was held back, if any."""
+        if self._pending:
+            self._pending = False
+            raise KeyboardInterrupt
+
+
+def _report_detached(store, operation_id, noun):
+    """Say that Ctrl-C only detached; returns the exit code."""
+    current = store.load(operation_id)
+    print("interrupted: detached from operation %s (state %s, phase %s); "
+          "the %s continues in the background, this is not a cancel"
+          % (operation_id, current["state"], current["phase"], noun),
+          file=sys.stderr)
+    return 130
+
+
+def _start_detached_operation(store, operation_id, mode, noun, interrupts,
                               extra_argv=()):
+    """Spawn the detached executor without observing it. Returns None, or
+    the exit code when the spawn failed or Ctrl-C detached meanwhile."""
+    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "squirrel-semantic-memory")
+    try:
+        interrupts.spawn([sys.executable, entry, "operation", "run"]
+                         + list(extra_argv) + [operation_id])
+        interrupts.deliver()
+    except KeyboardInterrupt:
+        return _report_detached(store, operation_id, noun)
+    except OSError as error:
+        return _store_operation_error(
+            OperationError("executor_start_failed", phase="cli",
+                           retryable=True, cause={"error": error.strerror}),
+            mode)
+    return None
+
+
+def _watch_detached_operation(store, operation_id, emit, mode, noun,
+                              extra_argv=(), interrupts=None):
     """Spawn the detached executor and observe the persistent record until
     it reaches a terminal state or `blocked`. Ctrl-C only detaches (exit
     130); the executor keeps running. Returns (record, None) on a terminal
@@ -1167,19 +1237,21 @@ def _watch_detached_operation(store, operation_id, emit, mode, noun,
 
     ``extra_argv`` appends executor arguments before the operation id
     (e.g. ``("--retry",)`` for an explicit retry of a blocked rebuild).
+    ``interrupts`` is the `_DeferredSigint` the caller created before it
+    announced the operation.
     """
     import time as time_module
     entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "squirrel-semantic-memory")
     last_seq = 0
     alive_grace = None
-    executor = None
+    if interrupts is None:
+        interrupts = _DeferredSigint()
     try:
-        executor = subprocess.Popen(
+        executor = interrupts.spawn(
             [sys.executable, entry, "operation", "run"]
-            + list(extra_argv) + [operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+            + list(extra_argv) + [operation_id])
+        interrupts.deliver()
         while True:
             current = store.load(operation_id)
             for entry in current["log"][last_seq:]:
@@ -1208,12 +1280,7 @@ def _watch_detached_operation(store, operation_id, emit, mode, noun,
                 alive_grace = None
             time_module.sleep(0.25)
     except KeyboardInterrupt:
-        current = store.load(operation_id)
-        print("interrupted: detached from operation %s (state %s, phase %s); "
-              "the %s continues in the background, this is not a cancel"
-              % (operation_id, current["state"], current["phase"], noun),
-              file=sys.stderr)
-        return None, 130
+        return None, _report_detached(store, operation_id, noun)
     except OperationError as error:
         _store_operation_error(error, mode)
         return None, 2
@@ -1309,6 +1376,7 @@ def _cmd_backup_create(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id must be observable before any snapshot work, but
         # stdout must stay exactly one versioned terminal document so a
@@ -1330,7 +1398,8 @@ def _cmd_backup_create(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "backup create")
+        store, operation_id, emit, mode, "backup create",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
@@ -1386,6 +1455,7 @@ def _cmd_migrate(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         print(_json_line({
             "operation_version": OPERATION_VERSION,
@@ -1401,7 +1471,8 @@ def _cmd_migrate(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "migrate")
+        store, operation_id, emit, mode, "migrate",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
@@ -1712,6 +1783,7 @@ def _cmd_restore(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         print(_json_line({
             "operation_version": OPERATION_VERSION,
@@ -1729,7 +1801,8 @@ def _cmd_restore(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "restore")
+        store, operation_id, emit, mode, "restore",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 
@@ -1982,20 +2055,12 @@ def _resume_operation(store, args, mode, operation_id):
     spawned and the CLI returns once the build job is durable (spec #43:
     默认在 build job 持久化后返回).
     """
-    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "squirrel-semantic-memory")
     if not args.wait:
-        try:
-            subprocess.Popen(
-                [sys.executable, entry, "operation", "run", "--retry",
-                 operation_id],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError as error:
-            return _store_operation_error(
-                OperationError("executor_start_failed", phase="cli",
-                               retryable=True,
-                               cause={"error": error.strerror}), mode)
+        failure_code = _start_detached_operation(
+            store, operation_id, mode, "rebuild", _DeferredSigint(),
+            extra_argv=("--retry",))
+        if failure_code is not None:
+            return failure_code
         if args.json:
             print(_json_dump({
                 "operation_version": OPERATION_VERSION,
@@ -2143,6 +2208,7 @@ def _cmd_rebuild(args, paths):
                                "error": str(error)}), mode)
 
     operation_id = record["operation_id"]
+    interrupts = _DeferredSigint()
     if args.json:
         # The operation id + build id must be observable before any build
         # work, but stdout must stay exactly one versioned terminal
@@ -2164,20 +2230,12 @@ def _cmd_rebuild(args, paths):
     # Spec #43: 默认在 build job 持久化后返回 -- spawn the detached
     # executor and return immediately; only `--wait` observes the progress
     # (interrupting the wait detaches, never cancels -- the durable build
-    # continues).
-    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "squirrel-semantic-memory")
-    try:
-        subprocess.Popen(
-            [sys.executable, entry, "operation", "run", operation_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as error:
-        return _store_operation_error(
-            OperationError("executor_start_failed", phase="cli",
-                           retryable=True, cause={"error": error.strerror}),
-            mode)
+    # continues). The watcher spawns the one executor itself.
     if not args.wait:
+        failure_code = _start_detached_operation(
+            store, operation_id, mode, "rebuild", interrupts)
+        if failure_code is not None:
+            return failure_code
         if args.json:
             print(_json_dump({
                 "operation_version": OPERATION_VERSION,
@@ -2195,7 +2253,8 @@ def _cmd_rebuild(args, paths):
             print(_human_event_line(entry), flush=True)
 
     current, failure_code = _watch_detached_operation(
-        store, operation_id, emit, mode, "rebuild")
+        store, operation_id, emit, mode, "rebuild",
+        interrupts=interrupts)
     if failure_code is not None:
         return failure_code
 

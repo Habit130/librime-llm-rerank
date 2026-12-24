@@ -6,8 +6,11 @@ with a language model conditioned on the preceding text of the current session.
 Developed for the Squirrel (鼠鬚管) fork at
 [Habit130/squirrel](https://github.com/Habit130/squirrel). The design spec is
 [issue #16](https://github.com/Habit130/squirrel/issues/16); implementation
-tickets are issues #17–#22 in that repository. **Issues and progress tracking
-live in `Habit130/squirrel`, not here** — this repo receives code PRs only.
+tickets are issues #17–#22 in that repository. New issues and progress tracking
+for this repository live in
+[Habit130/librime-llm-rerank](https://github.com/Habit130/librime-llm-rerank/issues);
+the Squirrel issues remain historical design references. Agent workflow is
+defined in `AGENTS.md`.
 
 ## Install
 
@@ -27,10 +30,11 @@ in `lib/rime-plugins/`.
 Tagging this repo with `v*` runs `.github/workflows/release.yml`, which builds
 a universal (arm64 + x86_64) `librime-llm-rerank.dylib` against the pinned
 librime revision used by Squirrel. Before attaching the dylib to the GitHub
-Release the workflow runs the model-free daemon and eval suites, builds with
-`BUILD_TEST=ON`, installs a pinned `rime/librime-predict` checkout so the C++
-prediction e2e can run, runs `llm_rerank_test`, and fails closed unless
-`lipo` reports both `arm64` and `x86_64`. A failed gate publishes no asset.
+Release the workflow installs a pinned `rime/librime-predict` checkout so the
+C++ prediction e2e can run, builds with `BUILD_TEST=ON`, runs
+`llm_rerank_test`, then the model-free daemon and eval suites, which need the
+built `fact_store_tool`, and fails closed unless `lipo` reports both `arm64`
+and `x86_64`. A failed gate publishes no asset.
 The fingerprint, permission, path, and evidence limits of that gate are in
 `docs/model-free-gates.md`.
 Actions are pinned to commit SHAs; Boost and the librime deps archive are
