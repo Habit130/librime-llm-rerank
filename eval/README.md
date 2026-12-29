@@ -3,6 +3,13 @@
 This directory carries the canonical 120/402 eval fixture and the calibration
 driver for the mean-token LM scoring policy (Habit130/squirrel#46).
 
+## Selective first-choice replay
+
+[Choice replay](choice-replay.md) covers time-ordered, first-page
+experiments with bounded personal history, an optional character scorer,
+abstentions and paired comparisons against two independently observed
+baselines. Its synthetic checks need no model or private data.
+
 ## Public-layer source slices (Habit130/squirrel#153)
 
 `public_layer_slicer.py` + `run_public_layer.py` freeze the first public-layer
