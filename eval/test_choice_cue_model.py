@@ -97,3 +97,18 @@ class ChoiceCueModelTest(unittest.TestCase):
             self.assertFalse(any(w[1:]))
         with self.assertRaises(ValueError):
             fit(rows[:4], before_event=9, lead=1)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "optional offline training dependency")
+    def test_near_stationary_fit_checks_gradient_when_loss_rounds_up(self):
+        # Mirror two feature values so the intercept is zero. At the
+        # solution, the improvement can round away before the gradient does.
+        rows = []
+        for i in range(100):
+            x = (1., 50. if i < 50 else -50.) + (0.,) * (len(FEATURES) - 2)
+            rows.append(replace(example(i), features=x, correct=i < 8 or i >= 58))
+        model = fit(rows, before_event=101, lead=1)
+        for w in model.weights:
+            self.assertAlmostEqual(w[0], 0., places=10)
+            p = 1. / (1. + math.exp(-50. * w[1]))
+            self.assertLess(abs(100. * (50. * p - 8.) + 4. * w[1]), 1e-6)
+            self.assertFalse(any(w[2:]))

@@ -83,12 +83,16 @@ def _fit(np, x, target):
         return float((np.logaddexp(0., z) - target * z).sum()
                      + .5 * np.sum(penalty * beta**2))
 
+    def derivatives(beta):
+        eta = np.einsum('ij,j->i', x, beta)
+        p = np.exp(-np.logaddexp(0., -eta))
+        return p, np.einsum('ij,i->j', x, p - target) + penalty * beta
+
+    tolerance = 1e-6
     w = np.zeros(x.shape[1])
     for _ in range(60):
-        eta = np.einsum('ij,j->i', x, w)
-        p = np.exp(-np.logaddexp(0., -eta))
-        gradient = np.einsum('ij,i->j', x, p - target) + penalty * w
-        if np.max(np.abs(gradient)) < 1e-6:
+        p, gradient = derivatives(w)
+        if np.max(np.abs(gradient)) < tolerance:
             return tuple(map(float, w))
         hessian = np.einsum('ij,i,ik->jk', x, p * (1. - p), x) + np.diag(penalty)
         step = np.linalg.solve(hessian, gradient)
@@ -99,9 +103,17 @@ def _fit(np, x, target):
         for k in range(30):
             rate = .5 ** k
             next_w = w - step * rate
-            if loss(next_w) <= value - .0001 * rate * descent:
+            trial = loss(next_w)
+            if trial <= value - .0001 * rate * descent:
                 w = next_w
                 break
+            # A full Newton step can reach the required gradient tolerance
+            # even when its decrease is smaller than loss summation error.
+            slack = 64 * np.finfo(float).eps * max(1., value)
+            if k == 0 and descent <= slack and trial <= value + slack:
+                _, next_gradient = derivatives(next_w)
+                if np.max(np.abs(next_gradient)) < tolerance:
+                    return tuple(map(float, next_w))
         else:
             break
     raise ValueError("Cue fit did not converge")
