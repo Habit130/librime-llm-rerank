@@ -6,6 +6,10 @@ automatic commitment, UI, daemon, deployment switch or default model. It does
 not change the existing whole-window policy, scoring protocol or production
 eligibility rules.
 
+The separate [advance cue experiment](choice-cues.md) evaluates whether
+prior choices can predict when to check an upcoming first choice without
+reordering the page.
+
 ## Synthetic check
 
 From the plugin root with Python 3.11, run
