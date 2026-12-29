@@ -113,7 +113,10 @@ def propose(frame: Frame, history: ContextHistory, model: ContextModel,
                 conditional, prior = _pair(scorer(context, options), len(options))
                 return tuple(a - .25 * b for a, b in zip(conditional, prior, strict=True))
 
-            return decide(query, history._choices, local)
+            result = decide(query, history._choices, local)
+            if result.winner:
+                return Decision(result.winner, "retry", result.scored)
+            return result
 
         if not _valid(background.values, len(words), 1000.):
             return Decision(reason="invalid_scores")
@@ -149,7 +152,7 @@ def propose(frame: Frame, history: ContextHistory, model: ContextModel,
             return Decision(reason="uncertain", scored=True)
         return Decision(first, "retry" if retry else "promoted", True)
     except UnsupportedCandidates:
-        return Decision(reason="unsupported_vocabulary", scored=called)
+        return Decision(reason="unsupported_vocabulary")
     except Exception:
         # Neither exception messages nor partial scores leave the evaluation.
         return Decision(reason="scoring_error" if called else "invalid_input", scored=called)

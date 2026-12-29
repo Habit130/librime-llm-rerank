@@ -81,7 +81,9 @@ include the fitting tests. Only fitting requires NumPy.
    empty-context. Cache only within a verified request or under a complete
    input and model identity. The model uses separate clipped terms. A
    vocabulary miss or exception preserves order. Keep the scorer inside a
-   bounded local process. This synchronous evaluator implements no clock,
+   bounded local process. A vocabulary rejection before inference has
+   `scored=False` in both paths. Report scorer attempts, rejected vocabulary
+   and completed inference separately. This synchronous evaluator implements no clock,
    job management or cancellation. Never call it on a UI thread.
 8. Treat the output as a proposal to move one word to the front, preserving
    the relative order of every other item. Before any simulated delivery
@@ -131,7 +133,9 @@ experimental settings, without a calibrated error guarantee.
 Compare chronologically against both unchanged native and current ordering.
 Report fixed-spelling corrections, harms, still-wrong moves, page exits,
 intermediate changes, availability, actual confirmations, full key counts
-and latency with all timeouts. A digit becoming a space does not save a
+and latency with all timeouts. Identify retries from the frame's same-code
+withdrawal, including every retained order. Both successful retry paths
+return `reason="retry"`. A digit becoming a space does not save a
 key. Show retries and ordinary decisions separately. Check original menu
 agreement and recorded completeness. Use the same arms with frozen
 history, no personal adapter and unmodified input. Keep historical

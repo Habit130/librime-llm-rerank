@@ -114,7 +114,9 @@ class TestContext(unittest.TestCase):
             d = propose(f, self.h, self.m, evidence, zero)
             self.assertEqual(d.winner, 0)
             self.assertFalse(d.scored)
-        self.assertEqual(propose(f, self.h, self.m, Pending(f), zero).winner, 1)
+        for evidence in (Pending(f), Ready(f, (0., 20.))):
+            result = propose(f, self.h, self.m, evidence, zero)
+            self.assertEqual((result.reason, result.winner, result.scored), ("retry", 1, True))
         self.assertEqual(propose(self.f, self.h, self.m, Pending(self.f), zero).winner, 0)
 
     def test_bad_local_scores_preserve_order_in_both_paths(self):
@@ -126,7 +128,14 @@ class TestContext(unittest.TestCase):
         def oov(*args):
             raise UnsupportedCandidates("公园")
 
-        for failed in (error, oov, None, lambda *_: (),
+        for view in (Pending(f), Ready(f, (0., 20.))):
+            with self.subTest(worker=type(view).__name__, case="unsupported"):
+                result = propose(f, self.h, self.m, view, oov)
+                self.assertEqual((result.reason, result.winner, result.scored),
+                                 ("unsupported_vocabulary", 0, False))
+                self.assertNotIn("公园", repr(result))
+
+        for failed in (error, None, lambda *_: (),
                        lambda *_: ((math.nan, 0.), (0., 0.)),
                        lambda *_: ((-1., 2.), (0., math.inf)),
                        lambda *_: ((0., 0.), (True, 1.)),
