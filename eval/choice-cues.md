@@ -88,6 +88,13 @@ Use an environment with eval dependencies to include the numerical fit.
 
 ## Learning and controls
 
+History and fitting have different inclusion rules. Only an eligible
+non-retracted leading choice updates the history. For example, a resolved
+selection outside the leading group after a forecast can supply a
+training outcome but cannot add support to the group. Withdrawals count
+against savings and are excluded from the conditional correctness fit.
+Unknown, guided or invalidated outcomes supply no training rows.
+
 A history entry for a prefix records a settled word, its code length, a
 two-character context suffix and whether that word was already the exact
 first choice at the specified later step **before** the actual selection.
