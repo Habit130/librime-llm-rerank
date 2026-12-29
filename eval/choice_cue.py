@@ -184,7 +184,10 @@ class CueReplay:
                 or not valid_code(query.code) or query.at_end is not True
                 or query.first_page is not True or not isinstance(query.page, tuple)
                 or len(query.page) > PAGE_SIZE
-                or not all(isinstance(c, Candidate) for c in query.page)):
+                or not all(isinstance(c, Candidate) and isinstance(c.text, str)
+                           and isinstance(c.source_type, str) and type(c.exact) is bool
+                           and type(c.start) is int and type(c.end) is int
+                           for c in query.page)):
             return False
         try:
             query.context()
@@ -232,13 +235,17 @@ class CueReplay:
             self._planned = (code, word)
         return self._signal
 
+    def _same_frame(self, query):
+        # A matching leading group alone cannot bind a visible page.
+        return (query == self._last
+                and query.leading_words() == self._last.leading_words())
+
     def delivered(self, signal, visible):
         """One acknowledgement on the very same frame. Reject stale or changed pages."""
         if not self._open or self._invalid or signal is None or signal is not self._signal:
             return False
         self._signal = None
-        if (not self._consistent(visible) or visible != self._last
-                or visible.leading_words() != self._last.leading_words()):
+        if not self._consistent(visible) or not self._same_frame(visible):
             self._invalid = True
             return False
         if signal.kind == "prepare":
@@ -264,7 +271,7 @@ class CueReplay:
             raise ValueError("Commit mismatch")
         consistent = (not self._invalid and self._consistent(query)
                       and (not self._last or query.code != self._last.code
-                           or query.leading_words() == self._last.leading_words()))
+                           or self._same_frame(query)))
         checked_word = self._issued and selected == self._issued[1]
         if followed and (not consistent or rank != 0 or not checked_word
                          or self._check is None or self._check != query):

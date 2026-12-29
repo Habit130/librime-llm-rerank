@@ -82,6 +82,8 @@ Use an environment with eval dependencies to include the numerical fit.
   six independent matching opportunities, eviction or reset. A page
   change after a delivered notice retains only this veto on a consecutive
   attempt in the same session. It supplies no positive evidence or sample.
+  The same code must keep the entire visible page through completion,
+  including candidate types and items outside the leading group.
   If even the notice was never acknowledged, no veto is created.
 
 ## Learning and controls

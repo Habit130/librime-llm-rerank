@@ -260,3 +260,44 @@ class ChoiceCuesTest(unittest.TestCase):
             self.stream.begin(event, session, previous_withdrawn=False)
             self.assertEqual(self.stream.consider(KEY).kind, "prepare")
             self.assertEqual(len(self.stream._history[KEY.code]), 1)
+
+    def test_same_code_requires_the_whole_page_even_without_following(self):
+        tail = Candidate("工", 0, 1, "sentence", False)
+        end = replace(END, page=END.page + (tail,))
+        changes = (
+            replace(end, page=END.page + (replace(tail, text="公"),)),
+            replace(end, page=END.page + (replace(tail, start=False),)),
+            replace(end, page=(replace(end.page[0], source_type="user_phrase"),)
+                    + end.page[1:]),
+            END,
+        )
+        for changed in changes:
+            self.assertEqual(end.leading_words(), changed.leading_words())
+            for mode in ("collect", "prepare", "check"):
+                with self.subTest(mode=mode, changed=changed.page):
+                    s = CueReplay(context_rule=mode != "collect")
+                    train(s)
+                    s.begin(1, 1, previous_withdrawn=False)
+                    prepare = s.consider(KEY)
+                    if mode != "collect":
+                        self.assertTrue(s.delivered(prepare, KEY))
+                    check = s.consider(NEXT)
+                    if mode == "check":
+                        self.assertTrue(s.delivered(check, NEXT))
+                    s.consider(end)
+                    confirm(s, changed)
+                    self.assertEqual(s.begin(2, 1, previous_withdrawn=False), ())
+                    self.assertEqual(len(s._history[KEY.code]), 1)
+                    self.assertEqual(KEY.code in s._veto, mode != "collect")
+                    self.assertIsNone(s.consider(KEY))
+
+    def test_changed_source_on_check_is_not_confirmation(self):
+        self.prepare()
+        self.check()
+        changed = replace(NEXT, page=(replace(NEXT.page[0], source_type="user_phrase"),
+                                      NEXT.page[1]))
+        with self.assertRaises(ValueError):
+            confirm(self.stream, changed, followed=True)
+        confirm(self.stream, changed)
+        self.stream.begin(2, 1, previous_withdrawn=False)
+        self.assertIsNone(self.stream.consider(KEY))
