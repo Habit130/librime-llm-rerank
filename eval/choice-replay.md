@@ -51,11 +51,16 @@ stream.clear()
   the menu from the selected group, add a missing target, use the eventual
   code to score a prefix, or supply a later correction as the label.
 - Open one attempt with an opaque nonnegative session ordinal and the
-  preceding text then available. Set `previous_withdrawn` only for an
+  preceding text **after** any undo. Set `previous_withdrawn` only for an
   explicit withdrawal of the immediately previous commitment. The driver
   must know that outcome before starting the next attempt. For ambiguous
   timing or overlapping attempts, exclude their feedback or clear the
   stream. Never resolve a pending attempt with a future observation.
+  Only when replaying a known append-only source such as the plugin's
+  commit history, pass `append_only_context=True`. In that mode a suffix
+  is removed once if the complete available snapshot matches the previous
+  raw context plus the same-session withdrawn commitment, capped at 64
+  characters. Suffix equality alone cannot establish this provenance.
 - Call `consider` for each available first page, in typing order. Its scope
   is append-only lowercase ASCII code at the caret, page size five,
   `luna_pinyin` with `zh_hans` enabled. Supply the genuine translator
@@ -137,6 +142,10 @@ Use paired event IDs and whole-session percentile bootstrap intervals,
 with sensitivity checks clustered by day and by code. History-only,
 model-only, frozen-history and no-undo controls help distinguish gains
 from learning and from menu reconstruction.
+
+`Outcome` only accepts changes possible through one stable first-page
+promotion on the current five-item menu. A missing current target stays
+missing. The native baseline can differ independently.
 
 Separate corrections of an incorrect first choice, losses of a correct
 first choice, and changes that still miss. Report both harm per change

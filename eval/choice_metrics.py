@@ -9,6 +9,11 @@ from dataclasses import dataclass
 from random import Random
 from typing import Iterable, Optional
 
+if __package__:
+    from .choice_history import PAGE_SIZE
+else:
+    from choice_history import PAGE_SIZE
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -32,12 +37,15 @@ class Outcome:
             raise ValueError("Missing intervention flag")
         if not self.changed and self.current != self.proposed:
             raise ValueError("Abstention must keep the current order")
-        if self.changed and self.current == self.proposed == 0:
-            raise ValueError("A changed first choice cannot retain a correct first")
+        if self.changed and not any(promoted_rank(self.current, index) == self.proposed
+                                    for index in range(1, PAGE_SIZE)):
+            raise ValueError("Ranks incompatible with a first-page promotion")
 
     @classmethod
     def from_move(cls, event, cluster, native, current, winner):
         """Use one stable promotion and infer the change flag."""
+        if type(winner) is not int or not 0 <= winner < PAGE_SIZE:
+            raise ValueError("Winner outside the first page")
         return cls(event, cluster, native, current, promoted_rank(current, winner), winner != 0)
 
 
@@ -110,12 +118,12 @@ def _compare(rows, field, page_size, seed):
     }
 
 
-def paired_metrics(outcomes: Iterable[Outcome], *, page_size=5, seed=2026):
+def paired_metrics(outcomes: Iterable[Outcome], *, page_size=PAGE_SIZE, seed=2026):
     """Return aggregate counts and cluster intervals, never event or cluster IDs."""
     rows = tuple(outcomes)
     if not rows or len({row.event for row in rows}) != len(rows):
         raise ValueError("Need unique, paired observations")
-    if type(page_size) is not int or page_size < 1:
+    if type(page_size) is not int or page_size != PAGE_SIZE:
         raise ValueError("Invalid page size")
     changed = sum(row.changed for row in rows)
     current = _compare(rows, "current", page_size, seed)

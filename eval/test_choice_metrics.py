@@ -47,6 +47,20 @@ class ChoiceMetricsTest(unittest.TestCase):
         self.assertEqual(result["vs_current"]["gain_95_pp"], (-100, 50))
         self.assertEqual(result["vs_current"], result["vs_native"])
 
+    def test_only_realizable_first_page_moves(self):
+        for winner in (True, -1, 5, 6, 30):
+            with self.assertRaises(ValueError):
+                Outcome.from_move(0, 1, 6, 6, winner)
+        for current, proposed in [(None, 0), (0, None), (0, 2), (3, 1),
+                                  (1, 1), (4, 5), (5, 0), (7, 6)]:
+            with self.assertRaises(ValueError):
+                Outcome(0, 1, current, current, proposed, True)
+        for current in (None, *range(10)):
+            for winner in range(5):
+                Outcome.from_move(0, 1, None, current, winner)
+        with self.assertRaises(ValueError):
+            paired_metrics([Outcome.from_move(0, 1, 0, 1, 2)], page_size=2)
+
     def test_undefined_and_invalid(self):
         row = Outcome(1, 0, None, 0, 0, False)
         result = paired_metrics([row])

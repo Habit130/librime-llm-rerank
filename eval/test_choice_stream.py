@@ -55,7 +55,7 @@ class ChoiceStreamTest(unittest.TestCase):
     def test_only_a_confirmed_same_session_retry_sees_undo(self):
         self.start()
         self.finish(0)
-        self.start(1, "去公园", True)
+        self.stream.begin(1, "去公园", previous_withdrawn=True, append_only_context=True)
         self.assertEqual(self.stream.consider(self.code, self.page).winner, 1)
         self.assertEqual(self.calls[-1][0], "去")
         self.finish(0)
@@ -63,6 +63,29 @@ class ChoiceStreamTest(unittest.TestCase):
         self.assertEqual(self.stream.consider(self.code, self.page).winner, 0)
         self.assertEqual(self.calls[-1][0], "去公园")
         self.assertFalse(self.stream.history.choices(self.code))
+
+    def test_repeated_suffix_with_restored_and_append_only_inputs(self):
+        items = page("shi", "时", "是")
+        for context, snapshot, raw, expected in [
+            ("有时", "有时", False, "有时"),
+            ("时", "时", False, "时"),
+            ("有时", "有时时", True, "有时"),
+            ("时", "时时", True, "时"),
+            ("有时", "另时", True, "另时"),
+        ]:
+            with self.subTest(context=context, snapshot=snapshot, raw=raw):
+                self.stream.clear()
+                self.start(context=context)
+                self.stream.finish("shi", items, rank=0, selected="时")
+                self.stream.begin(1, snapshot, previous_withdrawn=True,
+                                  append_only_context=raw)
+                decision = self.stream.consider("shi", items)
+                self.assertTrue(decision.scored)
+                self.assertEqual(self.calls[-1][0], expected)
+                self.stream.finish("shi", items[::-1], rank=0, selected="是")
+                self.start()
+                self.assertEqual(self.stream.history.following("时"), ("是",))
+                self.assertFalse(self.stream.history.following("有"))
 
     def test_only_one_hint_and_no_history_for_an_unresolved_hint(self):
         for _ in range(6):

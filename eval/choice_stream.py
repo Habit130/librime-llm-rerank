@@ -26,34 +26,40 @@ class ChoiceStream:
         self._active = None
         self._hint = None
 
-    def begin(self, session, preceding, *, previous_withdrawn):
+    def begin(self, session, preceding, *, previous_withdrawn, append_only_context=False):
         """Resolve only the preceding attempt, using facts already observed.
 
         Each session is an opaque integer. A withdrawal must be explicit. If the
         result is still unknown, stop or discard the pending attempt via clear.
+        By default pass the actual context after undo. Only an append-only
+        engine snapshot can request repair of a verified appended commitment.
         """
         if (self._active is not None or type(previous_withdrawn) is not bool
+                or type(append_only_context) is not bool
                 or type(session) is not int or session < 0 or not isinstance(preceding, str)):
             raise ValueError("Invalid replay boundary")
         undo = None
+        appended = False
         if self._pending is not None:
             former, query, rank, selected = self._pending
             learned = False
             if previous_withdrawn:
                 if former == session and selected is not None:
                     undo = (query.code, selected)
+                    appended = (append_only_context
+                                and preceding[-64:] == (query.preceding + selected)[-64:])
             elif rank is not None and rank < len(query.page):
                 learned = self.history.learn(query, query.page[rank])
             if self._hint and not learned:
                 self.history.suppress_hint(self._hint)
         self._pending = self._hint = None
-        self._active = (session, preceding[-64:], undo)
+        self._active = (session, preceding[-64:], undo, appended)
 
     def _query(self, code, page):
         if self._active is None:
             raise ValueError("No active attempt")
-        _, preceding, undo = self._active
-        return Query(code, preceding, page, undone=undo)
+        _, preceding, undo, appended = self._active
+        return Query(code, preceding, page, undone=undo, appended_undo=appended)
 
     def consider(self, code, page):
         """Append-only, at-caret, first-page Luna Pinyin replay frames only."""

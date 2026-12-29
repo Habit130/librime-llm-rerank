@@ -52,10 +52,13 @@ class Query:
     first_page: bool = True
     # Only an explicit immediate undo from this session can populate this pair.
     undone: Optional[Tuple[str, str]] = None
+    # Only set when an append-only snapshot still contains this exact commit.
+    appended_undo: bool = False
 
     def context(self):
-        """Remove a withdrawn suffix only on an explicit, well-formed undo."""
-        if not isinstance(self.preceding, str):
+        """The default preceding text already reflects any undo."""
+        if (not isinstance(self.preceding, str) or type(self.appended_undo) is not bool
+                or (self.appended_undo and self.undone is None)):
             raise ValueError("Invalid preceding text")
         value = self.preceding[-64:]
         if self.undone is not None:
@@ -63,7 +66,9 @@ class Query:
                     or not valid_code(self.undone[0]) or not valid_word(self.undone[1])):
                 raise ValueError("Invalid undo")
             word = self.undone[1]
-            if value.endswith(word):
+            if self.appended_undo:
+                if not value.endswith(word):
+                    raise ValueError("Unmatched append-only snapshot")
                 value = value[:-len(word)]
         return value
 
@@ -157,7 +162,7 @@ class ChoiceHistory:
         """Test the existing first choice only. Never select or add a word."""
         words = query.leading_words()
         if (not words or len(query.code) < 3 or len(words[0]) < 2
-                or not query.preceding or query.undone is not None):
+                or not query.preceding or query.undone is not None or query.appended_undo):
             return False
         history = self._prefixes.get(query.code, ())
         if any(word != words[0] for word, _, _ in history):

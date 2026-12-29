@@ -57,7 +57,7 @@ class SelectiveChoiceTest(unittest.TestCase):
         self.assertEqual(decide(q, self.history, model).winner, 0)
         self.assertEqual(decide(replace(q, undone=("sh", "时")), self.history, model).winner, 0)
         self.assertEqual(decide(replace(q, undone=(q.code, "时")), self.history, model).winner, 1)
-        self.assertEqual(calls, ["临时", "临", "临"])
+        self.assertEqual(calls, ["临时", "临时", "临时"])
         self.assertFalse(self.history.choices(q.code))
 
     def test_whole_page_fallback_does_not_report_input(self):
