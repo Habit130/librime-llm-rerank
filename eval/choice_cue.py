@@ -130,20 +130,27 @@ class CueReplay:
                     else:
                         self._veto[key] = expected, left - 1
 
+    def _suppress_notice(self):
+        key, word = self._issued
+        self._veto.pop(key, None)
+        if len(self._veto) >= self._capacity:
+            self._veto.popitem(last=False)
+        self._veto[key] = word, 6
+
     def _settle(self, withdrawn):
+        if self._pending is None:
+            # A notice was delivered but later frames became inconsistent.
+            # Retain the veto only, never a sample or positive observation.
+            self._suppress_notice()
+            return ()
         query, rank, selected, followed = self._pending
         words = query.leading_words()
         usable = (not withdrawn and rank is not None and rank < len(words)
                   and words[rank] == selected)
         if usable and not followed:
             self._learn(query, selected)
-        if self._issued:
-            key, word = self._issued
-            if not usable or word != selected:
-                self._veto.pop(key, None)
-                if len(self._veto) >= self._capacity:
-                    self._veto.popitem(last=False)
-                self._veto[key] = word, 6
+        if self._issued and (not usable or self._issued[1] != selected):
+            self._suppress_notice()
         if selected is None or followed:
             return ()
         examples = []
@@ -161,7 +168,8 @@ class CueReplay:
                 or type(previous_withdrawn) is not bool):
             raise ValueError("Invalid attempt boundary")
         rows = ()
-        if self._pending and self._session == session and event == self._event + 1:
+        if ((self._pending or self._issued) and self._session == session
+                and event == self._event + 1):
             rows = self._settle(previous_withdrawn)
         self._pending = None
         self._reset_frames()
@@ -262,6 +270,11 @@ class CueReplay:
                          or self._check is None or self._check != query):
             raise ValueError("No delivered check on this frame")
         if consistent:
+            # A verified terminal page is observable even if the driver
+            # supplied it only here. It cannot trigger a retroactive check.
+            words = query.leading_words()
+            if words:
+                self._tops[len(query.code)] = words[0]
             # A positive observation following a delivered check cannot be
             # distinguished reliably from compliance, even with a delayed press.
             guided = bool(self._checked and checked_word)

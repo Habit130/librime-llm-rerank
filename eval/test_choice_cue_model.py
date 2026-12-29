@@ -112,3 +112,17 @@ class ChoiceCueModelTest(unittest.TestCase):
             p = 1. / (1. + math.exp(-50. * w[1]))
             self.assertLess(abs(100. * (50. * p - 8.) + 4. * w[1]), 1e-6)
             self.assertFalse(any(w[2:]))
+
+    def test_terminal_page_supplies_visibility_without_triggering_a_cue(self):
+        for visit_last in (False, True):
+            s = CueReplay()
+            train(s)
+            s.begin(1, 1, previous_withdrawn=False)
+            self.assertIsNone(s.consider(KEY))
+            if visit_last:
+                self.assertIsNone(s.consider(NEXT))
+            confirm(s, NEXT, rank=1)
+            row, = s.begin(2, 1, previous_withdrawn=False)
+            self.assertTrue(row.visible)
+            self.assertFalse(row.correct)
+            self.assertEqual(row.remaining, 0)

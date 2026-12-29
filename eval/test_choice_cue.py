@@ -220,3 +220,43 @@ class ChoiceCuesTest(unittest.TestCase):
         confirm(self.stream)
         with self.assertRaises(ValueError):
             self.stream.consider(KEY)
+
+    def test_only_veto_survives_a_page_change_after_notice(self):
+        changed = frame("gongy", "公元", "公园")
+        for case in ("delivery", "commit", "invalid", "withdrawal"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.prepare()
+                s = self.stream
+                if case == "delivery":
+                    self.assertFalse(s.delivered(s.consider(NEXT), changed))
+                    s.finish(changed, rank=None, selected=None, followed=False)
+                elif case in ("commit", "withdrawal"):
+                    self.check()
+                    confirm(s, changed)
+                else:
+                    self.assertIsNone(s.consider(KEY))
+                    confirm(s)
+                self.assertFalse(s._veto)
+                self.assertEqual(s.begin(2, 1, previous_withdrawn=case == "withdrawal"), ())
+                self.assertEqual(len(s._history[KEY.code]), 1)
+                self.assertIsNone(s.consider(KEY))
+                s.consider(NEXT)
+                confirm(s)
+                for i in range(3, 8):
+                    s.begin(i, 1, previous_withdrawn=False)
+                    self.assertIsNone(s.consider(KEY))
+                    s.consider(NEXT)
+                    confirm(s)
+                s.begin(8, 1, previous_withdrawn=False)
+                self.assertEqual(s.consider(KEY).kind, "prepare")
+
+    def test_invalid_notice_is_discarded_at_unknown_boundary(self):
+        for event, session in ((3, 1), (2, 2)):
+            self.setUp()
+            self.prepare()
+            self.check()
+            confirm(self.stream, frame("gongy", "公元", "公园"))
+            self.stream.begin(event, session, previous_withdrawn=False)
+            self.assertEqual(self.stream.consider(KEY).kind, "prepare")
+            self.assertEqual(len(self.stream._history[KEY.code]), 1)

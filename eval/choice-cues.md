@@ -79,7 +79,10 @@ Use an environment with eval dependencies to include the numerical fit.
   A delivered check followed by the forecast word cannot become fresh
   positive support, even if the participant continued typing. Unresolved,
   conflicting or withdrawn choices after notice veto that prefix until
-  six independent matching opportunities, eviction or reset.
+  six independent matching opportunities, eviction or reset. A page
+  change after a delivered notice retains only this veto on a consecutive
+  attempt in the same session. It supplies no positive evidence or sample.
+  If even the notice was never acknowledged, no veto is created.
 
 ## Learning and controls
 
@@ -101,8 +104,11 @@ letters remained on **past** opportunities. No fitted model ships here.
 For a fit, use `CueReplay(lead=1)` or `CueReplay(lead=2)` with neither
 model nor context rule. Collection mode never signals. Concatenate only
 the numeric examples returned by `begin` strictly inside the training
-interval. Close the interval without trying to label the last open
-feedback window. A separate, identically ordered replay can warm the
+interval. An actual final page passed only to `finish` establishes
+visibility for earlier examples at that exact horizon. It cannot issue a
+signal or be counted as a shorter opportunity. Use `consider` before
+`finish` to test whether a signal could be delivered on the final frame.
+Close the interval without trying to label the last open feedback window. A separate, identically ordered replay can warm the
 history from the earlier prefix and evaluate later decisions.
 
 ```python
