@@ -94,6 +94,23 @@ TEST(RerankPlanTest, SameNormalizedContentsHaveStableIdentity) {
   EXPECT_EQ((*first.groups)[1].identity, (*second.groups)[1].identity);
 }
 
+TEST(RerankPlanTest, PreservesReleasedPlanAndGroupIdentities) {
+  auto policy = DefaultRerankScoringPolicy();
+  policy.retrieval_policy_id = "context-evidence-v1";  // v1.0.2
+  auto plan = BuildPlan(TwoGroupsWithPunctuation(), "今天讨论部署计划。",
+                        DefaultRerankPlanConfig(), policy);
+
+  ASSERT_TRUE(plan.identity);
+  EXPECT_EQ("rerank-plan-v2:sha1:58c995640c47bf2b0059f9fbfee8c00f40ee2c5f",
+            *plan.identity);
+  ASSERT_TRUE(plan.groups);
+  ASSERT_EQ(2u, plan.groups->size());
+  EXPECT_EQ("rerank-group-v1:sha1:d0f27bcd6bd6c8b7546368e5216e4a1dcae18704",
+            plan.groups->at(0).identity);
+  EXPECT_EQ("rerank-group-v1:sha1:1a1ae6805b5576abbd9ca6c98710c181b8a4ec5b",
+            plan.groups->at(1).identity);
+}
+
 TEST(RerankPlanTest, SavesSchemaCandidatesAndOriginalMergeOrder) {
   auto plan = BuildPlan(TwoGroupsWithPunctuation());
 
@@ -433,6 +450,35 @@ TEST(RerankPlanTest, MissingCandidateFieldRejectsWholeReplay) {
 
   EXPECT_FALSE(ReplayRerankPlan(plan, scores, &emission_order));
   EXPECT_EQ((vector<size_t>{99}), emission_order);
+}
+
+TEST(RerankPlanTest, MissingOrInconsistentFlagsRejectWholeReplay) {
+  const auto plan = BuildPlan(TwoGroupsWithPunctuation());
+  ASSERT_TRUE(plan.identity);
+  const auto scores = Scores(plan, {{1, 0}, {0, 0}, {2, 0}, {3, 0}, {4, 0}});
+  auto expect_rejection = [&](const RerankPlan& invalid) {
+    vector<size_t> emission_order{99};
+    EXPECT_FALSE(ReplayRerankPlan(invalid, scores, &emission_order));
+    EXPECT_EQ((vector<size_t>{99}), emission_order);
+  };
+
+  auto changed = plan;
+  changed.window_truncated.reset();
+  expect_rejection(changed);
+  changed.window_truncated = true;
+  expect_rejection(changed);
+
+  changed = plan;
+  changed.candidates->at(0).rerankable.reset();
+  expect_rejection(changed);
+  changed.candidates->at(0).rerankable = false;
+  expect_rejection(changed);
+
+  changed = plan;
+  changed.groups->at(1).complete.reset();
+  expect_rejection(changed);
+  changed.groups->at(1).complete = false;
+  expect_rejection(changed);
 }
 
 TEST(RerankPlanTest, InvalidCandidateSpanRejectsWholeReplay) {

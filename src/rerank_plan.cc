@@ -34,9 +34,12 @@ void AppendField(string* canonical, const string& name, int value) {
   AppendField(canonical, name, std::to_string(value));
 }
 
-void AppendField(string* canonical, const string& name, bool value) {
-  AppendField(canonical, name, value ? "1" : "0");
-}
+// The shipped group v1 and plan v2 encodings omit boolean fields. The old
+// overload called itself with a string literal (a pointer converts to bool
+// before std::string), which optimized builds elided. Keep those bytes
+// stable. ValidPlan separately checks presence, membership and completeness.
+// Binding the flags themselves would require a new format version.
+void AppendField(string*, const string&, bool) = delete;
 
 string CanonicalDouble(double value) {
   if (value == 0.0)
@@ -94,7 +97,6 @@ void AppendCandidate(string* canonical, const RerankPlanCandidate& candidate) {
   AppendField(canonical, "category", *candidate.category);
   AppendField(canonical, "source_type", *candidate.source_type);
   AppendField(canonical, "text", *candidate.text);
-  AppendField(canonical, "rerankable", *candidate.rerankable);
 }
 
 string ComputeGroupIdentity(const string& schema_id,
@@ -124,15 +126,12 @@ string ComputePlanIdentity(const RerankPlan& plan) {
   AppendField(&canonical, "previous_word", *plan.previous_word);
   AppendConfig(&canonical, *plan.config);
   AppendScoringPolicy(&canonical, *plan.scoring_policy);
-  AppendField(&canonical, "window_truncated", *plan.window_truncated);
   AppendField(&canonical, "candidate_count", plan.candidates->size());
   for (const auto& candidate : *plan.candidates)
     AppendCandidate(&canonical, candidate);
   AppendField(&canonical, "group_count", plan.groups->size());
-  for (const auto& group : *plan.groups) {
+  for (const auto& group : *plan.groups)
     AppendField(&canonical, "group_identity", *group.identity);
-    AppendField(&canonical, "group_complete", *group.complete);
-  }
   return ContentIdentity("rerank-plan-v2", canonical);
 }
 
