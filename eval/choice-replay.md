@@ -10,6 +10,10 @@ The separate [advance cue experiment](choice-cues.md) evaluates whether
 prior choices can predict when to check an upcoming first choice without
 reordering the page.
 
+The [contextual policy](choice-context.md) evaluates stopping and selective
+promotion with a ready-only context signal, a bounded history and an
+optional local fit. It uses the same leading-word scope.
+
 ## Synthetic check
 
 From the plugin root with Python 3.11, run
