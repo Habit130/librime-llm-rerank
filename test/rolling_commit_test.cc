@@ -857,6 +857,7 @@ TEST_F(RollingCommitFirstTest, SelectionAndCancellationRetireOutstandingReads) {
       EXPECT_EQ("我们", Type(action));
     else
       api_->clear_composition(id_);
+    EXPECT_EQ("", Ticket());
     api_->set_property(id_, "rolling_commit_result", ticket.c_str());
     EXPECT_EQ("", Deliver(ticket));
     EXPECT_STREQ("", api_->get_input(id_));
@@ -874,6 +875,7 @@ TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
   EXPECT_EQ("", Finish(first));
   EXPECT_STREQ("women", api_->get_input(id_));
   api_->set_property(id_, "client_app", "another");
+  EXPECT_EQ("", Ticket());
   EXPECT_EQ("", Finish(second));
   EXPECT_STREQ("women", api_->get_input(id_));
   api_->clear_composition(id_);
@@ -881,6 +883,7 @@ TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
   const string third = Ticket();
   api_->set_option(id_, "rolling_commit_off", True);
   api_->set_option(id_, "rolling_commit_off", False);
+  EXPECT_EQ("", Ticket());
   EXPECT_EQ("", Finish(third));
   EXPECT_STREQ("women", api_->get_input(id_));
   EXPECT_EQ("我们", Type(" "));
@@ -888,8 +891,27 @@ TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
   EXPECT_EQ("", Type("women"));
   const string last = Ticket();
   api_->process_key(id_, XK_BackSpace, 0);
+  EXPECT_EQ("", Ticket());
   EXPECT_EQ("", Finish(last));
   EXPECT_STREQ("wome", api_->get_input(id_));
+}
+
+TEST_F(RollingCommitFirstTest, OnlyTheCurrentTypingMenuCanBeCollapsed) {
+  EXPECT_EQ("", Type("wo"));
+  const auto first = Ticket();
+  ASSERT_FALSE(first.empty());
+  api_->process_key(id_, XK_Down, 0);
+  EXPECT_EQ("", Ticket()) << "manual navigation needs the menu";
+  api_->clear_composition(id_);
+  EXPECT_EQ("", Type("women"));
+  const auto second = Ticket();
+  ASSERT_FALSE(second.empty());
+  EXPECT_NE(first, second);
+  EXPECT_EQ("我们", Finish(second));
+  EXPECT_EQ("", Ticket()) << "no menu after automatic delivery";
+  api_->set_option(id_, "rolling_commit_off", True);
+  EXPECT_EQ("", Type("women"));
+  EXPECT_EQ("", Ticket());
 }
 
 TEST_F(RollingCommitEngineTest, KeepsTheTriggerKeyAndCommitsTheSuffixOnce) {

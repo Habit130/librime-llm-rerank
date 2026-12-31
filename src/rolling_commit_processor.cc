@@ -165,11 +165,20 @@ RollingCommitProcessor::~RollingCommitProcessor() {
     connection.disconnect();
 }
 
+// The frontend can collapse the list for this menu. An old offer must
+// never hide a manual selection, a different client or a later composition.
+void RollingCommitProcessor::WithdrawOffer() {
+  if (ticket_.empty())
+    return;
+  ticket_.clear();
+  engine_->context()->set_property("rolling_commit_offer", "");
+}
+
 void RollingCommitProcessor::Reset() {
   input_.clear();
   words_.clear();
   expected_input_.clear();
-  ticket_.clear();
+  WithdrawOffer();
   requested_text_.clear();
   read_ = Read::kPending;
   offered_menu_.reset();
@@ -185,11 +194,12 @@ void RollingCommitProcessor::OnUpdate(Context* ctx) {
     return;
   }
   expected_input_.clear();
-  ticket_.clear();
+  WithdrawOffer();
   requested_text_.clear();
   read_ = Read::kPending;
   offered_menu_.reset();
-  if (!finish_word_ || ctx->composition().size() != 1)
+  if (!finish_word_ || !IsPlainInput(ctx->input()) ||
+      ctx->composition().size() != 1)
     return;
   const auto& segment = ctx->composition().back();
   if (!segment.menu || segment.selected_index || segment.HasTag("paging"))
@@ -316,7 +326,7 @@ string RollingCommitProcessor::OfferedText(Context* ctx, string* prefix) const {
   return characters >= minimum ? text : string{};
 }
 
-// Only a frontend that actually displayed the menu asks for a projection.
+// The frontend can render the menu or keep its first choice implicit.
 // The reader can decline it, and may finish after the next key supersedes it.
 void RollingCommitProcessor::Request(Context* ctx) {
   if (ticket_.empty() || !requested_text_.empty() ||
@@ -364,7 +374,7 @@ void RollingCommitProcessor::Finish(Context* ctx) {
       ctx->get_property("rolling_commit_finish") != ticket_)
     return;
   read_ = Read::kPending;
-  ticket_.clear();
+  WithdrawOffer();
   const string text = OfferedText(ctx);
   if (text.empty() || text != requested_text_)
     return;
@@ -563,7 +573,7 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
     return kNoop;
   }
   Context* ctx = engine_->context();
-  ticket_.clear();
+  WithdrawOffer();
   expected_input_.clear();
   const auto expect_letter = [&] {
     if (ctx->caret_pos() == ctx->input().size() &&
@@ -579,8 +589,8 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
     expect_letter();
     return kNoop;
   }
-  // This key hasn't reached the composition yet, so what it holds is what the
-  // user saw when deciding to type on.
+  // This key hasn't reached the composition yet. The previous first choice
+  // is still available even when the frontend has collapsed the list.
   const string input = ctx->input();
   const bool extended = input.size() == input_.size() + 1 &&
                         input.compare(0, input_.size(), input_) == 0;

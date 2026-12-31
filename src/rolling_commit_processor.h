@@ -75,6 +75,7 @@ class RollingCommitProcessor : public Processor {
   WordUse LookUp(const string& code,
                  const string& word,
                  const string& suffix) const;
+  void WithdrawOffer();
   void Reset();
 
   bool enabled_ = false;

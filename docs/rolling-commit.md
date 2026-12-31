@@ -39,9 +39,9 @@ patch:
 
 ## While typing
 
-The processor looks at the first candidate the engine already displayed, before a new
+The processor looks at the first candidate the engine already provided, before a new
 lowercase letter reaches the speller. It takes the longest eligible prefix of complete
-words from that sentence, sends the displayed characters and keeps the exact remaining
+words from that sentence, sends those characters and keeps the exact remaining
 input. The triggering letter reaches the speller once. It never pulls an unseen candidate.
 Edits, other keys, option changes and reported client changes interrupt stability.
 
@@ -78,7 +78,11 @@ This path requires [selective choice](selective-choice.md), a version 4 reader a
 frontend that implements the handoff. The processor offers a unique `1 <number>` ticket
 only on a normal letter append. All properties below start with `rolling_commit_`.
 
-1. After displaying the menu, the frontend returns `offer` in `request`. A fully spelled
+1. The frontend can collapse the list for an offered menu while showing the editable
+   spelling. This is a display preference. The engine keeps its real first page and all
+   choices. The processor withdraws `offer` on edits, navigation, client changes, option
+   changes and commits. It never asks the engine to set `_hide_candidate`. The frontend
+   returns the current `offer` in `request`. A fully spelled
    first component can already prime the reader through the transient `prefix` property.
    This step cannot commit a word.
 2. The processor verifies the entire displayed spelling. It compares personal confirmations
@@ -101,7 +105,7 @@ only on a normal letter append. All properties below start with `rolling_commit_
    reserved for the next key, so a letter arriving later can start a new word.
 5. After validating the client, source, marked range and ticket, the frontend may
    return `finish` once. The processor rechecks the menu, first candidate and exact
-   spelling, sends the displayed text and clears the composition.
+   spelling, sends the same first choice and clears the composition.
 
 A new key, changed menu, old reader, missing reply or unsupported client can leave the
 last word for the next key or manual confirmation. A quick model can finish a word
