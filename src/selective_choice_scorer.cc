@@ -156,6 +156,7 @@ void ProcessChoiceScorer::CloseSocket() {
   if (fd_ >= 0)
     close(fd_);
   fd_ = -1;
+  partial_reply_.clear();
   pending_ = 0;
   ready_ = false;
   can_prepare_ = false;
@@ -261,19 +262,33 @@ void ProcessChoiceScorer::Start() {
   can_prepare_ = false;
 }
 
-int ProcessChoiceScorer::ReadReply(int timeout_ms) {
-  struct pollfd event {
-    fd_, POLLIN, 0
-  };
-  const int count = poll(&event, 1, timeout_ms);
-  if (count == 0 || (count < 0 && errno == EINTR))
-    return -1;
-  char buffer[64];
-  const ssize_t size = count > 0 && (event.revents & POLLIN)
-                           ? read(fd_, buffer, sizeof(buffer))
-                           : -1;
-  if (size > 0 && size < static_cast<ssize_t>(sizeof(buffer))) {
-    const string reply(buffer, size);
+int ProcessChoiceScorer::ReadReply(Clock::time_point deadline) {
+  // SOCK_STREAM may split a greeting or reply, even across queries. Keep
+  // only one bounded line and never renew the foreground time budget.
+  for (;;) {
+    struct pollfd event {
+      fd_, POLLIN, 0
+    };
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - Clock::now())
+                          .count();
+    const int count = poll(&event, 1, static_cast<int>(std::max<int64_t>(0, left)));
+    if (count == 0 || (count < 0 && errno == EINTR))
+      return -1;
+    if (count < 0 || !(event.revents & POLLIN))
+      break;
+    char buffer[64];
+    const auto bytes = read(fd_, buffer, sizeof(buffer));
+    if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+      return -1;
+    if (bytes <= 0 || partial_reply_.size() + bytes >= sizeof(buffer))
+      break;
+    partial_reply_.append(buffer, bytes);
+    if (partial_reply_.find('\n') == string::npos)
+      continue;
+    string reply;
+    reply.swap(partial_reply_);
+    const auto size = reply.size();
     if (!ready_ && (reply == kQueriesOnly || reply == kWithPrepare)) {
       can_prepare_ = reply == kWithPrepare;
       ready_ = true;
@@ -288,6 +303,7 @@ int ProcessChoiceScorer::ReadReply(int timeout_ms) {
         return choice;
       }
     }
+    break;
   }
   Retire();
   return -1;
@@ -388,7 +404,7 @@ void ProcessChoiceScorer::ResumePreview(uint64_t serial) {
     return;
   auto live = deferred_.lock();
   if (!live || live->serial != serial || live->frame.empty() ||
-      ReadReply(0) < 0 || !can_prepare_)
+      ReadReply() < 0 || !can_prepare_)
     return;
   // ReadReply consumed a verified handshake or discarded the previous
   // answer. Only now can we send the latest frame, followed by its F.
@@ -405,7 +421,7 @@ bool ProcessChoiceScorer::AcceptPreview(uint64_t serial) {
   // A deferred response cannot reorder a page that was already displayed.
   // If it would have changed the winner, leave the choice to the user.
   return !pending_ || (pending_ == serial && Clock::now() - sent_ <= 1s &&
-                       ReadReply(0) == 0);
+                       ReadReply() == 0);
 }
 
 bool ProcessChoiceScorer::SendFrame(const string& frame, int word_count) {
@@ -450,7 +466,7 @@ int ProcessChoiceScorer::Query(const string& frame,
       deferred_ = *deferred;
     }
   };
-  if (!ready_ && ReadReply(0) < 0) {
+  if (!ready_ && ReadReply() < 0) {
     if (Clock::now() - launched_ > 30s)
       Retire();
     else
@@ -458,7 +474,7 @@ int ProcessChoiceScorer::Query(const string& frame,
     return 0;
   }
   // Discard the late answer to an earlier frame before asking again.
-  if (pending_ && ReadReply(0) < 0) {
+  if (pending_ && ReadReply() < 0) {
     if (Clock::now() - sent_ > 1s)
       Retire();
     else if (can_prepare_)
@@ -467,10 +483,7 @@ int ProcessChoiceScorer::Query(const string& frame,
   }
   if (Clock::now() >= deadline || !SendFrame(frame, word_count))
     return 0;
-  const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        deadline - Clock::now())
-                        .count();
-  const int choice = ReadReply(static_cast<int>(std::max<int64_t>(0, left)));
+  const int choice = ReadReply(deadline);
   if (choice < 0 || Clock::now() >= deadline) {
     if ((pending_ == serial_ || choice == 0) && can_prepare_ && channel_ && deferred)
       *deferred = std::make_shared<DeferredChoice>(DeferredChoice{serial_, {}, 0, {}});

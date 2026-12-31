@@ -25,7 +25,8 @@ with an older plugin that cannot read version 4.
 - It works only in Squirrel, for `luna_pinyin` with `zh_hans` on, for a single segment of plain
   lowercase letters with the caret at the end.
 - A frame has 15 ms. While the process is loading, late or gone, the engine's order stays. The
-  key path never waits for the process to start.
+  key path never waits for the process to start. A split greeting or reply can arrive in
+  several reads within the same budget. Only a complete line for the expected frame counts.
 - The reader can start at the previous commit or during the previous composition. Later keys
   can use the result. The foreground model runs only when a move looks plausible, or on a retry.
 - A move must be the only change to the order. It is refused when the words for the whole input

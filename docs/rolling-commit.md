@@ -26,7 +26,8 @@ patch:
   unless `require_history` is set explicitly.
 - `rolling_commit/finish_word` enables the optional last-word handoff. It defaults to
   true for first-candidate mode and false for history mode. Set it to false to keep
-  just the rolling prefix.
+  just the rolling prefix. When explicitly enabled in history mode, only the rolling
+  prefix must meet the history thresholds. The final word uses the reader checks below.
 - `rolling_commit/min_characters` defaults to two in first-candidate mode. A pair of
   single-character words can go together. A character on its own stays editable until
   more input or an explicit choice. Set this to one to allow single-character commits.

@@ -101,7 +101,7 @@ class ProcessChoiceScorer : public SelectiveChoiceScorer,
   // Drops the child and postpones the next start.
   void Retire();
   // The answer, or -1 when none is available within the time.
-  int ReadReply(int timeout_ms);
+  int ReadReply(Clock::time_point deadline = {});
 
   const vector<string> command_;
   const string home_;
@@ -116,6 +116,7 @@ class ProcessChoiceScorer : public SelectiveChoiceScorer,
   uint64_t serial_ = 0;
   uint64_t pending_ = 0;
   int pending_words_ = 0;
+  string partial_reply_;
   Clock::time_point launched_{};
   Clock::time_point sent_{};
   Clock::time_point retry_after_{};

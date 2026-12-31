@@ -952,6 +952,15 @@ TEST_F(ProcessChoiceScorerTest, AnswersOnceTheChildIsReady) {
   EXPECT_GT(serial_, before);
 }
 
+TEST_F(ProcessChoiceScorerTest, ReadsFragmentedHandshakeAndAnswers) {
+  Run("printf 'READY '; sleep 0.1; echo 4\n"
+      "while read n f; do printf '%s ' \"$n\"; sleep 0.05; echo 3; done\n");
+  ASSERT_EQ(3, Ask());
+  const auto first = serial_;
+  EXPECT_EQ(3, Ask());
+  EXPECT_EQ(first + 1, serial_);
+}
+
 TEST_F(ProcessChoiceScorerTest, PreviewBelongsToOneSuccessfulFrame) {
   Run("echo 'READY 4'\nread n f; echo \"$n 2\"\n"
       "read line; test \"$line\" = \"P $n e9878c\" || exit 1\n"
@@ -994,10 +1003,11 @@ n, frame = input().split()
 print(n, 2)
 n, frame = input().split()
 assert frame == "slow"
-# Hold this reply until two newer projections have tried to use the socket.
+# Keep a partial reply pending across two newer projections.
+os.write(1, (n + " ").encode())
 assert input() == "B"
 assert input() == "B"
-print(n, 1)
+os.write(1, b"1\n")
 signal(0)
 signal(0)
 n, frame = input().split()
@@ -1168,6 +1178,8 @@ TEST_F(ProcessChoiceScorerTest, RejectsAnotherProtocolAndBadAnswers) {
        {"echo 'READY 5'\nwhile read n f; do echo \"$n 1\"; done\n",
         "echo READY\nwhile read n f; do echo \"$n 1\"; done\n",
         "echo 'READY 3'\nwhile read n f; do echo \"$n 7\"; done\n",
+        "echo 'READY 3'\nread n f; printf '%s 1\\nextra\\n' \"$n\"\n",
+        "echo 'READY 3'\nread n f; printf '%064d' 0; echo \"$n 1\"\n",
         "echo 'READY 3'\nwhile read n f; do echo \"9$n 1\"; done\n",
         "exit 1\n"}) {
     Run(script);
