@@ -5,6 +5,7 @@
 #ifndef RIME_SELECTIVE_CHOICE_FILTER_H_
 #define RIME_SELECTIVE_CHOICE_FILTER_H_
 
+#include <functional>
 #include <memory>
 
 #include <rime/common.h>
@@ -14,6 +15,7 @@
 
 namespace rime {
 
+class Context;
 struct SelectiveChoiceState;
 
 // Moves at most one of candidates 2-5 to the front when a local scorer is
@@ -21,7 +23,10 @@ struct SelectiveChoiceState;
 // unexpected keeps the engine's order. See docs/selective-choice.md.
 class SelectiveChoiceFilter : public Filter {
  public:
-  explicit SelectiveChoiceFilter(const Ticket& ticket);
+  using SessionClock = function<SelectiveChoiceScorer::Clock::time_point()>;
+  explicit SelectiveChoiceFilter(
+      const Ticket& ticket,
+      SessionClock now = SelectiveChoiceScorer::Clock::now);
   ~SelectiveChoiceFilter() override;
 
   an<Translation> Apply(an<Translation> translation,
@@ -33,6 +38,7 @@ class SelectiveChoiceFilter : public Filter {
   }
 
  private:
+  void Project(Context* context, const string& property);
   // Weakly held by translations, which can outlive the filter.
   std::shared_ptr<SelectiveChoiceState> state_;
   std::shared_ptr<SelectiveChoiceScorer> scorer_;

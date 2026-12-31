@@ -2,6 +2,9 @@
 // Copyright RIME Developers
 // Distributed under the BSD License
 //
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -45,12 +48,45 @@ namespace {
 
 class FakeScorer : public SelectiveChoiceScorer {
  public:
+  void Prepare(uint64_t session, const string& hex_context) override {
+    prepared.push_back(std::to_string(session) + " " + hex_context);
+  }
+
+  void Prefix(uint64_t serial, const string& hex_word) override {
+    prefixes.emplace_back(serial, hex_word);
+  }
+
+  vector<std::pair<uint64_t, string>> prefixes;
+
+  void Preview(uint64_t serial,
+               const string& hex_word,
+               function<void()> ready) override {
+    previews.emplace_back(serial, hex_word);
+    complete = std::move(ready);
+  }
+
+  void Refine(uint64_t serial, function<void()> ready) override {
+    refinements.push_back(serial);
+    complete = std::move(ready);
+  }
+
+  vector<uint64_t> refinements;
+  vector<std::pair<uint64_t, string>> previews;
+  function<void()> complete;
+
   int Query(const string& frame,
             int words,
             Clock::time_point deadline,
-            uint64_t* serial) override {
+            uint64_t* serial,
+            std::shared_ptr<DeferredChoice>* deferred) override {
     frames.push_back(frame);
     word_count = words;
+    if (loading) {
+      *deferred = std::make_shared<DeferredChoice>(
+          DeferredChoice{++last, frame, words, {}});
+      weak_frame = *deferred;
+      return 0;
+    }
     if (late)
       std::this_thread::sleep_until(deadline + 1ms);
     if (choice >= 0)
@@ -69,9 +105,12 @@ class FakeScorer : public SelectiveChoiceScorer {
 
   int choice = 0;
   bool late = false;
+  bool loading = false;
+  std::weak_ptr<DeferredChoice> weak_frame;
   int word_count = 0;
   uint64_t last = 0;
   vector<string> frames;
+  vector<string> prepared;
 };
 
 class TestEngine : public Engine {};
@@ -168,7 +207,8 @@ class SelectiveChoiceTest : public ::testing::Test {
     Service::instance().deployer().app_name = app_name_;
   }
 
-  void MakeFilter(const string& schema_id = "luna_pinyin") {
+  void MakeFilter(const string& schema_id = "luna_pinyin",
+                  SelectiveChoiceFilter::SessionClock now = Clock::now) {
     filter_.reset();
     auto* copy = new Config;
     bool value = false;
@@ -182,11 +222,16 @@ class SelectiveChoiceTest : public ::testing::Test {
     ticket.engine = engine_.get();
     ticket.schema = schema_.get();
     ticket.name_space = "filter";
-    filter_ = std::make_unique<SelectiveChoiceFilter>(ticket);
+    filter_ = std::make_unique<SelectiveChoiceFilter>(ticket, std::move(now));
     filter_->set_scorer(scorer_);
   }
 
   Context* context() { return engine_->context(); }
+
+  void Offer(const string& kind, const string& ticket) {
+    context()->set_property("rolling_commit_offer", ticket);
+    context()->set_property(kind, ticket);
+  }
 
   void Press(int keycode, int modifier = 0) {
     context()->unhandled_key_notifier()(context(),
@@ -419,6 +464,226 @@ TEST_F(SelectiveChoiceTest, SendsSessionTextAndTheOriginalRank) {
   EXPECT_EQ("e585ace58583", next[5]);
   Show("lian", Words({"连", "脸"}, 4));
   EXPECT_EQ("0", scorer_->Fields()[2]) << "reported once";
+}
+
+TEST_F(SelectiveChoiceTest, PreparesOnlyAPrefixOfTheVisibleCandidate) {
+  Show("gongyuan", Words(kWords, 8));
+  for (const auto& invalid : {"园", "公元", "a", ""})
+    context()->set_property("rolling_commit_prefix", invalid);
+  EXPECT_TRUE(scorer_->prefixes.empty());
+  context()->set_property("rolling_commit_prefix", "公");
+  ASSERT_EQ(1u, scorer_->prefixes.size());
+  EXPECT_EQ(1u, scorer_->prefixes.front().first);
+  EXPECT_EQ("e585ac", scorer_->prefixes.front().second);
+  EXPECT_TRUE(scorer_->previews.empty());
+  EXPECT_TRUE(scorer_->prepared.empty());
+  context()->set_option("rolling_commit_off", true);
+  context()->set_property("rolling_commit_prefix", "公");
+  EXPECT_EQ(1u, scorer_->prefixes.size());
+}
+
+TEST_F(SelectiveChoiceTest, ProjectsTheDisplayedWordAndOnlyItsOwnFrame) {
+  scorer_->choice = 1;
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_open", "1 12");
+  EXPECT_TRUE(scorer_->previews.empty()) << "client mark not captured yet";
+  context()->set_property("rolling_commit_project", "1 11");
+  EXPECT_TRUE(scorer_->previews.empty()) << "wrong menu";
+  context()->set_property("rolling_commit_project", "1 12");
+  ASSERT_EQ(1u, scorer_->previews.size());
+  EXPECT_EQ(1u, scorer_->previews[0].first);
+  EXPECT_EQ("e585ace59bad", scorer_->previews[0].second);
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  auto first = scorer_->complete;
+  Show("gongyuana", Words(kWords, 9));
+  Offer("rolling_commit_check", "1 13");
+  context()->set_property("rolling_commit_project", "1 13");
+  first();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  scorer_->complete();
+  EXPECT_EQ("1 13", context()->get_property("rolling_commit_result"));
+  EXPECT_EQ(2u, scorer_->frames.size());
+}
+
+TEST_F(SelectiveChoiceTest, OnlyTheCurrentOfferCanUseThePreviewSlot) {
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_open", "1 11");
+  Show("gongyuana", Words(kWords, 9));
+  Offer("rolling_commit_check", "1 12");
+  context()->set_property("rolling_commit_project", "1 11");
+  EXPECT_TRUE(scorer_->previews.empty());
+  context()->set_property("rolling_commit_project", "1 12");
+  ASSERT_EQ(1u, scorer_->previews.size());
+  ASSERT_TRUE(scorer_->complete);
+  context()->set_property("rolling_commit_offer", "");
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+
+  Show("gongyuanan", Words(kWords, 10));
+  Offer("rolling_commit_open", "1 13");
+  context()->set_property("rolling_commit_project", "1 12");
+  EXPECT_EQ(1u, scorer_->previews.size());
+  context()->set_property("rolling_commit_project", "1 13");
+  ASSERT_EQ(2u, scorer_->previews.size());
+  scorer_->complete();
+  EXPECT_EQ("1 13", context()->get_property("rolling_commit_result"));
+  context()->set_property("rolling_commit_offer", "");
+  context()->set_property("rolling_commit_refine", "1 13");
+  EXPECT_TRUE(scorer_->refinements.empty());
+}
+
+TEST_F(SelectiveChoiceTest, RefinesOnlyTheMatchingOpenSpelling) {
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_open", "1 41");
+  context()->set_property("rolling_commit_project", "1 41");
+  context()->set_property("rolling_commit_refine", "1 41");
+  EXPECT_TRUE(scorer_->refinements.empty());
+  scorer_->complete();
+  context()->set_property("rolling_commit_refine", "1 42");
+  EXPECT_TRUE(scorer_->refinements.empty());
+  context()->set_property("rolling_commit_refine", "1 41");
+  ASSERT_EQ((vector<uint64_t>{1}), scorer_->refinements);
+  auto refined = scorer_->complete;
+  refined();
+  EXPECT_EQ("1 41", context()->get_property("rolling_commit_refined_result"));
+  Show("gongyuana", Words(kWords, 9));
+  context()->set_property("rolling_commit_refined_result", "");
+  refined();
+  EXPECT_EQ("", context()->get_property("rolling_commit_refined_result"));
+  Offer("rolling_commit_check", "1 43");
+  context()->set_property("rolling_commit_project", "1 43");
+  scorer_->complete();
+  context()->set_property("rolling_commit_refine", "1 43");
+  EXPECT_EQ(1u, scorer_->refinements.size());
+}
+
+TEST_F(SelectiveChoiceTest, OnlyInputExtendsTheSession) {
+  auto time = Clock::now();
+  MakeFilter("luna_pinyin", [&] { return time; });
+  Type("li", 0);
+  const auto session = scorer_->Fields()[0];
+  time += 70s;
+  Show("gongyuan", Words(kWords, 8));
+  EXPECT_EQ("e9878c", scorer_->Fields()[5]);
+  time += 10s;
+  context()->set_property("rolling_commit_prefix", "公");
+  Offer("rolling_commit_open", "1 71");
+  context()->set_property("rolling_commit_project", "1 71");
+  ASSERT_TRUE(scorer_->complete);
+  time += 5s;
+  scorer_->complete();
+  EXPECT_EQ("1 71", context()->get_property("rolling_commit_result"));
+  time += 5s;
+  context()->set_property("rolling_commit_refine", "1 71");
+  ASSERT_EQ(1u, scorer_->refinements.size());
+  time += 5s;
+  scorer_->complete();
+  EXPECT_EQ("1 71", context()->get_property("rolling_commit_refined_result"));
+  // The client rejected the mark. No commit followed either read.
+  time += 66s;
+  context()->Clear();
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_NE(session, scorer_->Fields()[0]);
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
+TEST_F(SelectiveChoiceTest, ExpiredOrDisabledReadsCannotSignalCompletion) {
+  auto time = Clock::now();
+  MakeFilter("luna_pinyin", [&] { return time; });
+  Type("li", 0);
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_check", "1 72");
+  context()->set_property("rolling_commit_project", "1 72");
+  ASSERT_TRUE(scorer_->complete);
+  context()->set_option("rolling_commit_off", true);
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  context()->set_option("rolling_commit_off", false);
+  time += 90s;
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  context()->set_property("rolling_commit_prefix", "公");
+  EXPECT_TRUE(scorer_->prefixes.empty());
+  context()->Clear();
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
+TEST_F(SelectiveChoiceTest, ADeferredReadCannotTeachOrFollowAnotherFrame) {
+  scorer_->loading = true;
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_check", "1 10");
+  context()->set_property("rolling_commit_project", "1 10");
+  ASSERT_TRUE(scorer_->complete);
+  ASSERT_FALSE(scorer_->weak_frame.expired());
+  auto reply = scorer_->complete;
+  Select(1);
+  EXPECT_TRUE(scorer_->weak_frame.expired());
+  scorer_->loading = false;
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("0", scorer_->Fields()[2]);
+  reply();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+}
+
+TEST_F(SelectiveChoiceTest, EditsAndExpiredSessionsDropCompletions) {
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_check", "1 1");
+  context()->set_property("rolling_commit_project", "1 1");
+  ASSERT_TRUE(scorer_->complete);
+  auto first = scorer_->complete;
+  Show("gongyua", Words(kWords, 7));
+  first();
+  Offer("rolling_commit_check", "1 2");
+  context()->set_property("rolling_commit_project", "1 2");
+  EXPECT_EQ(1u, scorer_->previews.size());
+  context()->Clear();
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_check", "1 3");
+  context()->set_property("rolling_commit_project", "1 3");
+  context()->set_property("client_app", "another");
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_check", "1 4");
+  context()->set_property("rolling_commit_project", "1 4");
+  filter_.reset();
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+}
+
+TEST_F(SelectiveChoiceTest, PreparesShortCommitsWithoutCreatingAChoice) {
+  Type("li", 0);
+  const auto session = scorer_->Fields()[0];
+  EXPECT_EQ((vector<string>{session + " e9878c"}), scorer_->prepared);
+  EXPECT_EQ(1u, scorer_->frames.size());
+  Press(XK_BackSpace);
+  Show("li", Words({"里", "力"}, 2));
+  const auto fields = scorer_->Fields();
+  EXPECT_EQ("1", fields[2]);
+  EXPECT_EQ("1", fields[4]);
+  EXPECT_EQ("-", fields[5]);
+  context()->set_property("rolling_commit", "周末公园");
+  context()->set_property("rolling_commit", "");
+  ASSERT_EQ(2u, scorer_->prepared.size());
+  EXPECT_EQ(session + " e591a8e69cabe585ace59bad", scorer_->prepared.back());
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("0", scorer_->Fields()[2]);
+}
+
+TEST_F(SelectiveChoiceTest, SkipsLongNonHanAndDisabledPreparations) {
+  Show("womendouqule", Words({"我们都去了"}, 12));
+  Select(0);
+  CommitOther(",", "，");
+  context()->set_property("rolling_commit", "a");
+  context()->set_property("rolling_commit", "我们都去了");
+  for (const char* option : {"ascii_mode", "dumb", "selective_choice_off"}) {
+    context()->set_option(option, true);
+    Type("li", 0);
+    context()->set_property("rolling_commit", "周末");
+    context()->set_option(option, false);
+  }
+  EXPECT_TRUE(scorer_->prepared.empty());
 }
 
 TEST_F(SelectiveChoiceTest, RollingCommitsAreContextButNotEvidence) {
@@ -656,7 +921,7 @@ class ProcessChoiceScorerTest : public ::testing::Test {
 
   void Run(const string& script) {
     std::ofstream(directory_ / "scorer.sh") << script;
-    scorer_ = std::make_unique<ProcessChoiceScorer>(
+    scorer_ = std::make_shared<ProcessChoiceScorer>(
         vector<string>{"/bin/sh", (directory_ / "scorer.sh").string()},
         directory_.string());
   }
@@ -673,7 +938,7 @@ class ProcessChoiceScorerTest : public ::testing::Test {
   }
 
   fs::path directory_;
-  std::unique_ptr<ProcessChoiceScorer> scorer_;
+  std::shared_ptr<ProcessChoiceScorer> scorer_;
   uint64_t serial_ = 0;
   int choice_ = 0;
 };
@@ -685,6 +950,201 @@ TEST_F(ProcessChoiceScorerTest, AnswersOnceTheChildIsReady) {
   const auto before = serial_;
   EXPECT_EQ(3, Ask());
   EXPECT_GT(serial_, before);
+}
+
+TEST_F(ProcessChoiceScorerTest, ReadsFragmentedHandshakeAndAnswers) {
+  Run("printf 'READY '; sleep 0.1; echo 4\n"
+      "while read n f; do printf '%s ' \"$n\"; sleep 0.05; echo 3; done\n");
+  ASSERT_EQ(3, Ask());
+  const auto first = serial_;
+  EXPECT_EQ(3, Ask());
+  EXPECT_EQ(first + 1, serial_);
+}
+
+TEST_F(ProcessChoiceScorerTest, PreviewBelongsToOneSuccessfulFrame) {
+  Run("echo 'READY 4'\nread n f; echo \"$n 2\"\n"
+      "read line; test \"$line\" = \"P $n e9878c\" || exit 1\n"
+      "read line; test \"$line\" = \"F $n e9878c\" || exit 1\n"
+      "read n f; test \"$f\" = frame || exit 1; echo \"$n 3\"\n");
+  ASSERT_EQ(2, Ask());
+  const auto serial = serial_;
+  scorer_->Prefix(serial + 1, "e9878c");
+  scorer_->Prefix(serial, "e9878c");
+  scorer_->Preview(0, "e9878c", [] {});
+  scorer_->Preview(serial + 1, "e9878c", [] {});
+  scorer_->Preview(serial, "e9878c", [] {});
+  scorer_->Preview(serial, "e9878c", [] {});
+  EXPECT_EQ(3, Ask());
+  EXPECT_EQ(serial + 1, serial_);
+
+  Run("echo 'READY 3'\nwhile read n f; do echo \"$n 1\"; done\n");
+  ASSERT_EQ(1, Ask());
+  scorer_->Prefix(serial_, "e9878c");
+  scorer_->Preview(serial_, "e9878c", [] {});
+  EXPECT_EQ(1, Ask());
+}
+
+#ifdef __APPLE__
+template <typename Done>
+bool PumpMainQueue(Done done) {
+  const auto deadline = Clock::now() + 5s;
+  while (!done() && Clock::now() < deadline)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, .02, true);
+  return done();
+}
+
+TEST_F(ProcessChoiceScorerTest, BusyReaderResumesOnlyTheLastLiveWord) {
+  const string child = R"py(
+import os, struct
+def signal(n):
+    assert os.write(3, struct.pack("=Q", n)) == 8
+print("READY 4")
+n, frame = input().split()
+print(n, 2)
+n, frame = input().split()
+assert frame == "slow"
+# Keep a partial reply pending across two newer projections.
+os.write(1, (n + " ").encode())
+assert input() == "B"
+assert input() == "B"
+os.write(1, b"1\n")
+signal(0)
+signal(0)
+n, frame = input().split()
+assert frame == "latest"
+print(n, 0)
+assert input() == "F " + n + " e9878c"
+signal(int(n))
+n, frame = input().split()
+print(n, 3)
+)py";
+  scorer_ = std::make_shared<ProcessChoiceScorer>(
+      vector<string>{LLM_RERANK_PYTHON, "-IBSu", "-c", child},
+      directory_.string());
+  ASSERT_EQ(2, Ask());
+  serial_ = 0;
+  EXPECT_EQ(0, scorer_->Query("slow", 3, Clock::now() + 100ms, &serial_));
+  ASSERT_EQ(0u, serial_);
+  std::shared_ptr<DeferredChoice> skipped;
+  std::shared_ptr<DeferredChoice> latest;
+  int old_count = 0;
+  int count = 0;
+  EXPECT_EQ(0, scorer_->Query("skipped", 3, Clock::now() + 500ms,
+                              &serial_, &skipped));
+  ASSERT_TRUE(skipped);
+  scorer_->Preview(skipped->serial, "e9878c", [&] { ++old_count; });
+  EXPECT_EQ(0, scorer_->Query("latest", 3, Clock::now() + 500ms,
+                              &serial_, &latest));
+  ASSERT_TRUE(latest);
+  scorer_->Preview(latest->serial, "e9878c", [&] { ++count; });
+  scorer_->Preview(latest->serial, "e58a9b", [&] { ++old_count; });
+  ASSERT_TRUE(PumpMainQueue([&] { return count > 0; }));
+  EXPECT_EQ(1, count);
+  EXPECT_EQ(0, old_count);
+  EXPECT_TRUE(latest->frame.empty());
+  EXPECT_TRUE(latest->hex_word.empty());
+  EXPECT_EQ(3, Ask());
+}
+
+// Exercise the actual child descriptor and the main queue. The file barrier
+// keeps startup deterministic without guessing how quickly Python launches.
+TEST_F(ProcessChoiceScorerTest, DeliversOnlyLiveReaderCompletionsOnce) {
+  const string child = R"py(
+import os, struct, time
+from pathlib import Path
+def signal(n):
+    assert os.write(3, struct.pack("=Q", n)) == 8
+until = time.monotonic() + 5
+while not (Path.home() / "start").exists():
+    if time.monotonic() > until:
+        raise SystemExit(1)
+    time.sleep(.005)
+print("READY 4")
+signal(0)
+n, frame = input().split()
+assert frame == "cold"
+print(n, 0)
+assert input() == "F " + n + " e9878c"
+signal(int(n) + 1)
+signal(int(n))
+signal(int(n))
+assert input() == "R " + n
+signal(int(n))
+signal((1 << 63) | int(n))
+signal((1 << 63) | int(n))
+n, frame = input().split()
+assert frame == "late"
+assert input() == "F " + n + " e9878c"
+print(n, 1)
+signal(int(n) - 1)
+signal(int(n))
+n, frame = input().split()
+print(n, 2)
+)py";
+  scorer_ = std::make_shared<ProcessChoiceScorer>(
+      vector<string>{LLM_RERANK_PYTHON, "-IBSu", "-c", child},
+      directory_.string());
+  std::shared_ptr<DeferredChoice> loading;
+  EXPECT_EQ(0, scorer_->Query("cold", 3, Clock::now() + 1s, &serial_,
+                              &loading));
+  ASSERT_TRUE(loading);
+  int previews = 0;
+  int refinements = 0;
+  scorer_->Preview(loading->serial, "e9878c", [&] { ++previews; });
+  std::ofstream(directory_ / "start") << "start";
+  ASSERT_TRUE(PumpMainQueue([&] { return previews > 0; }));
+  scorer_->Refine(loading->serial, [&] { ++refinements; });
+  ASSERT_TRUE(PumpMainQueue([&] { return refinements > 0; }));
+
+  // The child withholds a nonzero reply until after the frame has timed out.
+  // Wait for the dispatched callback to be consumed even though the scorer
+  // must not let that stale choice finish an already displayed candidate.
+  std::shared_ptr<DeferredChoice> late;
+  EXPECT_EQ(0, scorer_->Query("late", 3, Clock::now() + 100ms, &serial_,
+                              &late));
+  ASSERT_TRUE(late);
+  auto token = std::make_shared<int>(0);
+  std::weak_ptr<int> waiting = token;
+  scorer_->Preview(late->serial, "e9878c", [&, token] { ++previews; });
+  token.reset();
+  ASSERT_FALSE(waiting.expired());
+  ASSERT_TRUE(PumpMainQueue([&] { return waiting.expired(); }));
+  EXPECT_EQ(1, previews);
+  EXPECT_EQ(1, refinements);
+  EXPECT_EQ(2, Ask()) << "the late reply was consumed";
+}
+#endif
+
+TEST_F(ProcessChoiceScorerTest, PreparesOnlyWithASupportingChild) {
+  Run("echo 'READY 4'\nread n f; echo \"$n 2\"\n"
+      "read line; test \"$line\" = 'W 7 e9878c' || exit 1\n"
+      "while read n f; do echo \"$n 3\"; done\n");
+  scorer_->Prepare(7, "e9878c");
+  ASSERT_EQ(2, Ask());
+  const auto before = serial_;
+  scorer_->Prepare(7, "e9878c");
+  EXPECT_EQ(3, Ask());
+  EXPECT_EQ(before + 1, serial_);
+
+  Run("echo 'READY 3'\nwhile read n f; do echo \"$n 1\"; done\n");
+  ASSERT_EQ(1, Ask());
+  scorer_->Prepare(7, "e9878c");
+  EXPECT_EQ(1, Ask());
+}
+
+TEST_F(ProcessChoiceScorerTest, HoldsOnlyAWeakReferenceToAColdQuery) {
+  Run("sleep 1\necho 'READY 4'\n");
+  std::shared_ptr<DeferredChoice> loading;
+  EXPECT_EQ(0, scorer_->Query("frame", 3, Clock::now() + 200ms, &serial_,
+                              &loading));
+  ASSERT_TRUE(loading);
+  EXPECT_EQ(0u, serial_) << "the frame cannot be used as feedback";
+  EXPECT_EQ("frame", loading->frame);
+  EXPECT_NE(0u, loading->serial);
+  scorer_->Preview(loading->serial, "e9878c", [] {});
+  std::weak_ptr<DeferredChoice> request = loading;
+  loading.reset();
+  EXPECT_TRUE(request.expired());
 }
 
 TEST_F(ProcessChoiceScorerTest, NeverWaitsForAChildThatIsLoading) {
@@ -715,8 +1175,11 @@ TEST_F(ProcessChoiceScorerTest, DropsALateAnswerAndRecovers) {
 
 TEST_F(ProcessChoiceScorerTest, RejectsAnotherProtocolAndBadAnswers) {
   for (const char* script :
-       {"echo READY\nwhile read n f; do echo \"$n 1\"; done\n",
+       {"echo 'READY 5'\nwhile read n f; do echo \"$n 1\"; done\n",
+        "echo READY\nwhile read n f; do echo \"$n 1\"; done\n",
         "echo 'READY 3'\nwhile read n f; do echo \"$n 7\"; done\n",
+        "echo 'READY 3'\nread n f; printf '%s 1\\nextra\\n' \"$n\"\n",
+        "echo 'READY 3'\nread n f; printf '%064d' 0; echo \"$n 1\"\n",
         "echo 'READY 3'\nwhile read n f; do echo \"9$n 1\"; done\n",
         "exit 1\n"}) {
     Run(script);

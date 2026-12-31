@@ -11,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "choice"))
 
-from background import Kernel  # noqa: E402
+from background import BackgroundModel, Kernel  # noqa: E402
 
 
 def supported():
@@ -22,7 +22,42 @@ def supported():
     return result.stdout.split() == ["1", "1"]
 
 
+class CancellationTest(unittest.TestCase):
+    def test_cancelled_read_never_starts_another_layer(self):
+        model = BackgroundModel.__new__(BackgroundModel)
+        model._layers = [object()]  # A layer access would fail the test.
+        model._encode = lambda text: [1]
+        model._embed = lambda ids: np.zeros((1, 1024), np.float32)
+        self.assertIsNone(model.read("上文", cancelled=lambda: True))
+
+
+def group_fixture():
+    rng = np.random.default_rng(17)
+    parts = []
+    for rows in (64, 128, 64):
+        data = rng.integers(0, 256, (rows, 3, 64), dtype=np.uint8)
+        scales = rng.random((rows, 3), dtype=np.float32)
+        biases = -100 * rng.random((rows, 3), dtype=np.float32)
+        parts.append((data, scales, biases))
+    reference = np.concatenate([
+        (data * scales[..., None] + biases[..., None]).reshape(len(data), -1)
+        for data, scales, biases in parts])
+    return parts, Kernel.pack(reference)
+
+
 class PackTest(unittest.TestCase):
+    def test_group_pack_on_older_kernel_and_invalid_shapes(self):
+        kernel = Kernel.__new__(Kernel)
+        kernel._pack = None
+        parts, reference = group_fixture()
+        self.assertTrue(np.array_equal(kernel.pack_groups(parts), reference))
+        data, scales, biases = parts[0]
+        for bad in ([], [(data[0], scales, biases)], [(data[:32], scales, biases)],
+                    [(data, scales[:, :2], biases)], [(data, scales, biases.astype(np.float64))],
+                    [(data[:, :, :-1], scales, biases)], [parts[0]] * 97):
+            with self.assertRaises(ValueError):
+                kernel.pack_groups(bad)
+
     def test_rounds_to_even_and_rejects_other_shapes(self):
         matrix = np.zeros((64, 64), np.float32)
         matrix[0, :3] = 1., 1. + 2. ** -8, 1. + 3 * 2. ** -8
@@ -46,6 +81,14 @@ class KernelTest(unittest.TestCase):
                         "-Wall", "-Wextra", "-Werror", str(ROOT / "choice/kernels.cc"),
                         "-o", str(library)], check=True)
         cls.kernel = Kernel(library)
+
+    def test_group_pack_matches_reference_bits(self):
+        self.assertIsNotNone(self.kernel._pack)
+        parts, reference = group_fixture()
+        self.assertTrue(np.array_equal(self.kernel.pack_groups(parts), reference))
+        parts[1][2][-1, -1] = np.inf
+        with self.assertRaises(ValueError):
+            self.kernel.pack_groups(parts)
 
     def test_matches_numpy(self):
         random = np.random.default_rng(3)

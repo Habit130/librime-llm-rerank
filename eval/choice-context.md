@@ -123,7 +123,11 @@ The policy retains order on missing evidence, exclusive continuation
 history or a supported hint for the original first choice. For ordinary
 attempts it screens stopping scores at the log odds of 0.10. If the best
 challenger trails the original by at least .25 after adding half of the
-background logit, it skips immediate scoring. After both immediate terms
+background score, it skips immediate scoring. The optional
+`single_context_weight=.6` comparison raises that coefficient from .5 to
+.6 when the original first word has one character. It applies to the
+whole relative background score, including its token penalty, and leaves
+the coefficient at .5 for retries and longer first words. After both immediate terms
 the winner must beat **every** alternative by more than 2.5. Pass
 `margin=1.5` for the less restrictive comparison. An explicit immediate
 same-code retry bypasses the stopping, continuation and preliminary

@@ -42,6 +42,7 @@ namespace {
 constexpr size_t kPageWords = 5;
 constexpr size_t kMaxCode = 32;
 constexpr size_t kHanBytes = 3;
+constexpr size_t kPrepareLimit = 4 * kHanBytes;
 constexpr size_t kMaxHistory = 64;  // Characters.
 constexpr size_t kMaxWord = 8 * kHanBytes;
 constexpr size_t kMinWindow = 32;
@@ -109,6 +110,9 @@ bool IsEligible(Context* ctx) {
 // forgotten when the client application changes, after an idle pause, and on
 // any key that may have moved the caret.
 struct SelectiveChoiceState {
+  explicit SelectiveChoiceState(SelectiveChoiceFilter::SessionClock now)
+      : now(std::move(now)) {}
+
   // What happened to the last scored frame, reported once with the next one.
   struct Feedback {
     uint64_t serial = 0;
@@ -119,6 +123,10 @@ struct SelectiveChoiceState {
   uint64_t session = ++next_id;
   uint64_t attempt = 0;
   uint64_t serial = 0;
+  std::shared_ptr<DeferredChoice> deferred;
+  uint64_t preview_serial() const {
+    return deferred ? deferred->serial : serial;
+  }
   string client;
   string history;
   string history_before_commit;
@@ -127,6 +135,7 @@ struct SelectiveChoiceState {
   string code;
   vector<string> words;  // In the engine's order.
   Feedback feedback;
+  const SelectiveChoiceFilter::SessionClock now;
   Clock::time_point touched{};
   Clock::time_point committed{};
   bool moved = false;
@@ -135,6 +144,7 @@ struct SelectiveChoiceState {
   void EndAttempt() {
     attempt = 0;
     serial = 0;
+    deferred.reset();
     words.clear();
     code.clear();
     moved = false;
@@ -160,20 +170,33 @@ struct SelectiveChoiceState {
     committed = {};
   }
 
-  // Every event passes here first, so nothing is added to text that should be
-  // forgotten. Returns whether the session may be followed.
-  bool Touch(Context* ctx) {
+  // Checking a speculative read or its completion is not input. Even if a
+  // cold read takes seconds, idle time still runs from the last real event.
+  bool Check(Context* ctx, Clock::time_point time) {
     const string app = ctx->get_property("client_app");
-    const auto now = Clock::now();
-    if (app != client || now - touched > kIdle) {
+    if (app != client || time - touched >= kIdle) {
       Reset();
       client = app;
     }
-    touched = now;
     if (IsWriting(ctx))
       return true;
     Reset();
     return false;
+  }
+
+  bool Touch(Context* ctx) {
+    const auto time = now();
+    if (!Check(ctx, time))
+      return false;
+    touched = time;
+    return true;
+  }
+
+  bool CanProject(Context* ctx) {
+    return Check(ctx, now()) && preview_serial() && !blocked &&
+           IsEligible(ctx) && code == ctx->input() &&
+           !ctx->get_option("rolling_commit_off") &&
+           !ctx->get_option("_hide_candidate");
   }
 
   void BeginFrame(Context* ctx) {
@@ -185,18 +208,19 @@ struct SelectiveChoiceState {
     if (!attempt)
       attempt = ++next_id;
     serial = 0;
+    deferred.reset();
     words.clear();
     moved = false;
     code = input;
   }
 
-  void OnCommit(Context* ctx) {
+  bool OnCommit(Context* ctx) {
     if (!Touch(ctx))
-      return;
+      return false;
     const string text = ctx->GetCommitText();
     if (!IsEligible(ctx)) {
       AppendOther(text);
-      return;
+      return false;
     }
     const auto& segment = ctx->composition().back();
     const auto selected = segment.GetSelectedCandidate();
@@ -205,7 +229,7 @@ struct SelectiveChoiceState {
         ctx->commit_history().empty() ||
         ctx->commit_history().back().text != text) {
       AppendOther(text);
-      return;
+      return false;
     }
     const auto word = std::find(words.begin(), words.end(), text);
     feedback = {};
@@ -221,15 +245,17 @@ struct SelectiveChoiceState {
     AppendHistory(text);
     committed = touched;
     EndAttempt();
+    return text.size() <= kPrepareLimit && !history.empty();
   }
 
   // rolling_commit sent leading words to the client by itself. They are context
   // for what follows, and say nothing about this filter's order.
-  void OnRollingCommit(Context* ctx, const string& text) {
+  bool OnRollingCommit(Context* ctx, const string& text) {
     if (!Touch(ctx))
-      return;
+      return false;
     feedback = {};
     AppendOther(text);
+    return text.size() <= kPrepareLimit && IsHan(text) && !history.empty();
   }
 
   // Punctuation, letters and anything else that isn't a choice among words.
@@ -460,7 +486,7 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
     const auto attempt = state->attempt;
     const int choice =
         scorer_->Query(frame.str(), static_cast<int>(state->words.size()),
-                       deadline, &state->serial);
+                       deadline, &state->serial, &state->deferred);
     if (choice <= 0 || size_t(choice) >= state->words.size() ||
         !IsAllowed(*state, choice, deadline))
       return;
@@ -482,7 +508,8 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
 
 }  // namespace
 
-SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
+SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket,
+                                             SessionClock now)
     : Filter(ticket) {
   if (name_space_ == "filter")
     name_space_ = "selective_choice";
@@ -507,14 +534,24 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
       runtime_ = string(home) +
                  "/Library/Application Support/Squirrel/SelectiveChoice/current";
   }
-  auto state = state_ = std::make_shared<SelectiveChoiceState>();
-  connections_.push_back(ctx->commit_notifier().connect([state](Context* c) {
+  auto state = state_ = std::make_shared<SelectiveChoiceState>(std::move(now));
+  const auto prepare = [this, state] {
     try {
-      state->OnCommit(c);
+      if (scorer_)
+        scorer_->Prepare(state->session, Hex(state->history));
     } catch (...) {
-      state->Reset();
+      // Preparation is optional. Keep feedback for the next real frame.
     }
-  }));
+  };
+  connections_.push_back(ctx->commit_notifier().connect(
+      [state, prepare](Context* c) {
+        try {
+          if (state->OnCommit(c))
+            prepare();
+        } catch (...) {
+          state->Reset();
+        }
+      }));
   connections_.push_back(ctx->abort_notifier().connect(
       [state](Context*) {
         // Cancelling a composition leaves the text before it.
@@ -542,15 +579,72 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
           state->Reset();
       }));
   connections_.push_back(ctx->property_update_notifier().connect(
-      [state](Context* c, const string& property) {
+      [this, state, prepare](Context* c, const string& property) {
         if (property == "client_app") {
           state->Reset();
+        } else if (property == "rolling_commit_project" ||
+                   property == "rolling_commit_refine" ||
+                   property == "rolling_commit_prefix") {
+          try {
+            Project(c, property);
+          } catch (...) {
+            // A speculative read is optional and cannot change the menu.
+          }
         } else if (property == "rolling_commit") {
           const string text = c->get_property(property);
-          if (!text.empty())
-            state->OnRollingCommit(c, text);
+          if (!text.empty() && state->OnRollingCommit(c, text))
+            prepare();
         }
       }));
+}
+
+void SelectiveChoiceFilter::Project(Context* ctx, const string& property) {
+  const string value = ctx->get_property(property);
+  if (!scorer_ || value.empty() || !state_->CanProject(ctx))
+    return;
+  const auto& segment = ctx->composition().back();
+  if (!segment.menu || !segment.menu->candidate_count() ||
+      segment.selected_index || segment.HasTag("paging"))
+    return;
+  const auto shown = segment.GetSelectedCandidate();
+  if (!shown || !IsHan(shown->text()) || shown->start() != 0 ||
+      shown->end() != state_->code.size())
+    return;
+  if (property == "rolling_commit_prefix") {
+    if (state_->serial && value.size() <= kPrepareLimit && IsHan(value) &&
+        shown->text().size() > value.size() &&
+        shown->text().compare(0, value.size(), value) == 0)
+      scorer_->Prefix(state_->serial, Hex(value));
+    return;
+  }
+  // A later spelling can change from open to settled or vice versa.
+  // The previous property still holds the other ticket. Never let it
+  // consume the current frame's single preview.
+  if (shown->text().size() > kMaxWord ||
+      value != ctx->get_property("rolling_commit_offer") ||
+      (value != ctx->get_property("rolling_commit_check") &&
+       value != ctx->get_property("rolling_commit_open")))
+    return;
+  const bool refine = property == "rolling_commit_refine";
+  if (refine && (ctx->get_property("rolling_commit_result") != value ||
+                 ctx->get_property("rolling_commit_open") != value ||
+                 ctx->get_property("rolling_commit_project") != value))
+    return;
+  const auto serial = state_->preview_serial();
+  std::weak_ptr<SelectiveChoiceState> weak = state_;
+  auto ready = [weak, ctx, value, serial, refine] {
+    const auto live = weak.lock();
+    if (live && live->preview_serial() == serial && live->CanProject(ctx) &&
+        ctx->get_property("rolling_commit_offer") == value &&
+        ctx->get_property("rolling_commit_project") == value)
+      ctx->set_property(refine ? "rolling_commit_refined_result"
+                               : "rolling_commit_result",
+                        value);
+  };
+  if (refine)
+    scorer_->Refine(serial, std::move(ready));
+  else
+    scorer_->Preview(serial, Hex(shown->text()), std::move(ready));
 }
 
 SelectiveChoiceFilter::~SelectiveChoiceFilter() {

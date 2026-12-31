@@ -1,77 +1,130 @@
 # Rolling commit
 
-`rolling_commit` is a processor for typing without stopping at every word. While the user types on,
-it sends the settled leading words of the composition to the client and leaves the rest composing.
-It is off by default, and installing the plugin doesn't enable it.
-
-## Behavior
-
-Typing `womenmingtian` without a space shows a sentence as before. Once 我们 has stopped changing and
-enough text follows it, the next letter sends 我们 and leaves the rest composing. Space, digits,
-punctuation and Escape work as before on what is left.
-
-- It acts only on a lowercase letter without modifiers. Any other key means the user is deciding,
-  and the count of stable keys starts over.
-- It judges what the composition showed before that letter. It never sends anything that the user
-  hasn't seen as the first candidate.
-- It works on `luna_pinyin` with `zh_hans` on, for one untouched segment of plain letters with the
-  caret at the end and the first candidate highlighted.
-- A word is what the engine used to build the sentence. That can be a longer phrase from its
-  vocabulary, such as 我们今天. A phrase without a record of its own stops the processor, even when the
-  user often types its parts.
-- Words go in order. A word that it isn't sure about stops it, and everything from there on waits for
-  the user.
-
-A word is sent when all of these hold:
-
-| Condition | Default |
-| --- | --- |
-| The word and everything before it stayed the same for `stable_keys` keys | 3 |
-| At least `characters_ahead` characters follow it, twice as many after a single character | 2 |
-| The user dictionary has the word for this code at least `min_uses` times | 3 |
-| For a single character, at least `min_single_uses` times | 50 |
-| Other words for this code have at most one use for every twenty of this one | fixed |
-
-"This code" covers every spelling that the schema accepts, so a record for `women` also counts when
-the user types `wm`. Competing words are matched just as broadly.
-
-Stability alone isn't enough: a wrong homophone is often just as stable as the right one. The user's
-own record is what separates them. It also means that a new user dictionary sends nothing at first.
-
-## What it doesn't do
-
-- **It can't take a word back.** Text that has been sent belongs to the client, and BackSpace edits
-  the pinyin that is still composing. The user corrects a wrong word like any other text.
-- **It teaches nothing.** The text goes to the client without a commit notification. The user
-  dictionary doesn't count it and the recorder stores no choice, so a wrong word can't reinforce
-  itself. The remaining words still learn when the user confirms them. The cost is that a word that
-  is mostly sent this way gets no fresh use, so its weight fades as other words are used. No replay
-  has measured that over months.
-- **It doesn't run with the input archive.** The archive follows commit notifications and would miss
-  this text, so `llm_rerank/input_archive/socket` turns the processor off. The same holds under the
-  name that a schema gives the filter with `llm_rerank@name`.
-
-It reads the user dictionary that the engine already keeps. It stores, logs and sends nothing else.
-`selective_choice` receives the text as context for the words after it, through the session property
-`rolling_commit`, which is cleared at once.
+`rolling_commit` lets a writer type through word boundaries. With `womenmingtian`, a
+subsequent letter can send 我们 and leave the remaining pinyin composing. A compatible
+frontend and local reader can also finish 明天 when the read completes. There is no timer
+and no synthetic Space. Space, digits, punctuation and Escape still act on what remains.
 
 ## Configuration
+
+The processor is off by default. Installing the plugin alone enables nothing.
 
 ```yaml
 patch:
   engine/processors:
     - llm_rerank_recorder   # when used, stays first
-    - rolling_commit        # anywhere before speller
+    - rolling_commit        # before speller
     - ascii_composer
     # ... the rest of the schema's list
   rolling_commit/enabled: true
 ```
 
-The switch option `rolling_commit_off` turns it off within a session.
+- The session option `rolling_commit_off` disables both kinds of commit.
+- An already enabled schema now trusts a stable first candidate, including when there
+  is little personal history. Set `rolling_commit/require_history: true` for the stricter
+  policy. Existing explicit `min_uses` or `min_single_uses` settings select that policy
+  unless `require_history` is set explicitly.
+- `rolling_commit/finish_word` enables the optional last-word handoff. It defaults to
+  true for first-candidate mode and false for history mode. Set it to false to keep
+  just the rolling prefix. When explicitly enabled in history mode, only the rolling
+  prefix must meet the history thresholds. The final word uses the reader checks below.
+- `rolling_commit/min_characters` defaults to two in first-candidate mode. A pair of
+  single-character words can go together. A character on its own stays editable until
+  more input or an explicit choice. Set this to one to allow single-character commits.
+- Either mode requires simplified `luna_pinyin`, one untouched segment of plain
+  lowercase letters, the caret at the end and the first candidate on the first page.
+  It skips hidden menus, `dumb` mode, paging and `translator/disable_user_dict_for_patterns`.
+- Configuring an input archive socket under `llm_rerank` or an alias such as
+  `llm_rerank@name` disables the processor. The archive relies on commit notifications
+  and would miss this text.
 
-## Tests
+## While typing
 
-`test/rolling_commit_test.cc` covers the rules with a fake dictionary and a composition built by
-hand. No test covers the dictionary lookup, the real segmentation or live typing. Replay unbroken
-pinyin through a throwaway user directory before changing a threshold, and report the wrong words as
-well as the share of the text that is sent.
+The processor looks at the first candidate the engine already provided, before a new
+lowercase letter reaches the speller. It takes the longest eligible prefix of complete
+words from that sentence, sends those characters and keeps the exact remaining
+input. The triggering letter reaches the speller once. It never pulls an unseen candidate.
+Edits, other keys, option changes and reported client changes interrupt stability.
+
+The same input boundaries, dictionary entries and displayed text must persist up to
+each cut. A whole dictionary phrase can span several shorter words. Only full spellings
+qualify. For long table entries the engine can count only indexed syllables in
+`quality_len`, so the processor also checks the entire canonical spelling when needed.
+
+| Within `rolling_commit` | First candidate | Require history |
+| --- | --- | --- |
+| `min_characters` | 2 | 1 |
+| `stable_keys` | 2 | 3 |
+| `characters_ahead` | 1 | 2 |
+| `min_uses` | 3 | 3 |
+| `min_single_uses` | unused | 50 |
+
+A cut must leave at least `min_characters` displayed characters composing so a later
+completion can finish them. With the default pair, a three-character phrase stays
+together even if its first two characters already form a word. A single character
+needs twice the configured lookahead. In first-candidate mode a word with at
+least `min_uses` uses and more than twice as many uses as all rivals together can go
+at the first stable cut. Otherwise the processor checks two more letters, or three
+if other choices are more frequent. The count is reused only for that growing prefix.
+
+In history mode a word must reach its minimum use count and have at least twenty uses
+per competing use. With fewer than twenty uses, its last syllable must not grow into
+the following input, and the next word needs a complete spelling or its own history.
+Repeated single characters and adjacent copies of a fully spelled word stay together.
+A new dictionary in this mode sends no prefixes at first.
+
+## Last word
+
+This path requires [selective choice](selective-choice.md), a version 4 reader and a
+frontend that implements the handoff. The processor offers a unique `1 <number>` ticket
+only on a normal letter append. All properties below start with `rolling_commit_`.
+
+1. The frontend can collapse the list for an offered menu while showing the editable
+   spelling. This is a display preference. The engine keeps its real first page and all
+   choices. The processor withdraws `offer` on edits, navigation, client changes, option
+   changes and commits. It never asks the engine to set `_hide_candidate`. The frontend
+   returns the current `offer` in `request`. A fully spelled
+   first component can already prime the reader through the transient `prefix` property.
+   This step cannot commit a word.
+2. The processor verifies the entire displayed spelling. It compares personal confirmations
+   of the last component's spelling with longer spellings and phrases. Homophones
+   count towards the same stopping point. The predictive dictionary lookup requests
+   up to 64 entries to bound work during typing. Continuations beyond
+   that window can be missed. This estimates where typing usually ends
+   without favoring any particular candidate. A likely continuation of a
+   standalone word stays editable. Inside a sentence the same evidence leaves the
+   spelling open for a cadence check. When single-character commits are enabled, a standalone character with
+   more than one confirmation of its spelling per twenty continuations can also get an open ticket.
+   An unfamiliar spelling can qualify in a new dictionary.
+3. A ticket in `open` asks the frontend to check typing cadence for a possible extension
+   such as `youxian` to `youxiang`. A ticket in `check` identifies a settled spelling. Once the
+   client and marked range are known, `project` asks for an actual background read.
+4. Only a matching reader result can produce the `rolling_commit_ready` message. The
+   frontend compares its arrival with recent intervals between letters for open
+   spellings. If it arrived early, the frontend can request one `refine` read to
+   prepare for the next clause. Only its `rolling_commit_refined` result can advance
+   the same ticket. The final read is decisive even if it beats the typical
+   interval between keys. Drain queued edits before delivery. No extra time is
+   reserved for the next key, so a letter arriving later can start a new word.
+5. After validating the client, source, marked range and ticket, the frontend may
+   return `finish` once. The processor rechecks the menu, first candidate and exact
+   spelling, sends the same first choice and clears the composition.
+
+A new key, changed menu, old reader, missing reply or unsupported client can leave the
+last word for the next key or manual confirmation. A quick model can finish a word
+earlier than intended. Text already sent belongs to the client. BackSpace edits the
+remaining pinyin first.
+
+## Learning and tests
+
+Automatic text goes through the engine's commit sink without a selection or context
+commit notification. It never teaches the dictionary or recorder. Explicit confirmations
+still learn. An automatically sent word can lose weight over time as other words are
+confirmed. The short-lived `rolling_commit` property passes committed text to the local
+reader as context. No input is logged by this processor.
+
+`test/rolling_commit_test.cc` exercises the policy and a temporary dictionary. The
+frontend's separate probes cover handoff, timing and cancellation. Before changing
+thresholds, replay continuous pinyin through a throwaway user directory and check
+errors, residual spelling and automatic coverage. An engine test alone cannot verify
+what a macOS text client receives.

@@ -110,3 +110,40 @@ extern "C" int project(const float *x, const uint16_t *w, float *y,
   }
   return multiply(a,w,y,m,k,n);
 }
+
+// Unpack a 32 x 64 tile at a time, in the order multiply() reads it.
+// Both the input and the output stay contiguous within a group. Keep the
+// float32 product separate from the addition to match the reference packer.
+extern "C" int pack_groups(const uint8_t* data, const float* scales,
+                           const float* biases, uint16_t* packed,
+                           int rows, int depth) {
+#pragma clang fp contract(off)
+  if (!data || !scales || !biases || !packed || rows < 64 || rows > 6144 ||
+      rows % 64 || depth < 64 || depth > kMaxDepth || depth % 64)
+    return 2;
+  for (int row = 0; row < rows; row += 32) {
+    for (int col = 0; col < depth; col += 64) {
+      alignas(64) uint16_t tile[32][64];
+      for (int i = 0; i < 32; ++i) {
+        const int offset = (row + i) * depth + col;
+        const float scale = scales[offset / 64];
+        const float bias = biases[offset / 64];
+        unsigned invalid = 0;
+        for (int j = 0; j < 64; ++j) {
+          const float value = data[offset + j] * scale + bias;
+          invalid |= !__builtin_isfinite(value);
+          tile[i][j] = rounded(value);
+        }
+        if (invalid) return 1;
+      }
+      auto* output = packed + row * depth + col * 32;
+      for (int j = 0; j < 64; j += 2) {
+        for (int i = 0; i < 32; ++i) {
+          memcpy(output, &tile[i][j], 2 * sizeof(uint16_t));
+          output += 2;
+        }
+      }
+    }
+  }
+  return 0;
+}
