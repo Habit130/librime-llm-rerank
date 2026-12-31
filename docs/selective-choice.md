@@ -32,7 +32,9 @@ runtime from different versions therefore leave the engine's order: change and r
 - An edited composition gets no suggestion. What `rolling_commit` leaves of one counts as new.
 - The preceding text includes punctuation, letters and digits. BackSpace takes the last character
   away, and a new line or a canceled composition leaves the text alone. A key that may move the
-  caret, such as an arrow, clears it.
+  caret, such as an arrow, clears it. Squirrel doesn't pass on Command shortcuts or mouse clicks, so
+  after a paste, an undo or a click in the same application the text can be out of date until one
+  of the other rules clears it. That can only cost accuracy.
 - A move needs a margin of 1.5 over every other word.
 - Text sent by [`rolling_commit`](rolling-commit.md) counts as context. It is no evidence about the order.
 - The process exits after five idle minutes, and the next word starts it again.
@@ -41,10 +43,11 @@ runtime from different versions therefore leave the engine's order: change and r
 
 Session text is at most 64 characters, and it is held only in memory by the filter and the
 process. Neither uses it any more once the client application changes, 90 seconds pass without
-input, or the filter meets a key that may have moved the caret. Turning English mode on clears it
-too, and nothing typed in that mode is held. No timer erases it: the filter clears it with the next
-input, and the process with the next request or when it exits. The process runs in a sandbox without
-network access, file writes or child processes. It keeps no log.
+input, or the filter meets a key that may have moved the caret. A click or a Command shortcut isn't
+such a key, because Squirrel doesn't pass it on. Turning English mode on clears it too, and nothing
+typed in that mode is held. No timer erases it: the filter clears it with the next input, and the
+process with the next request or when it exits. The process runs in a sandbox without network
+access, file writes or child processes. It keeps no log.
 
 The fitted coefficients, the models and the choices they come from are personal. They stay on
 the machine: never commit them, print them or attach them to an issue.

@@ -123,6 +123,7 @@ struct SelectiveChoiceState {
   string history;
   string history_before_commit;
   size_t committed_size = 0;
+  size_t new_lines = 0;  // Since the last text.
   string code;
   vector<string> words;  // In the engine's order.
   Feedback feedback;
@@ -140,12 +141,21 @@ struct SelectiveChoiceState {
     blocked = false;
   }
 
+  // The user is editing or selecting parts. Until this composition ends, it
+  // can't reuse an earlier suggestion or get a new one.
+  void Block() {
+    EndAttempt();
+    attempt = ++next_id;
+    blocked = true;
+  }
+
   void Reset() {
     EndAttempt();
     feedback = {};
     history.clear();
     history_before_commit.clear();
     committed_size = 0;
+    new_lines = 0;
     session = ++next_id;
     committed = {};
   }
@@ -232,6 +242,7 @@ struct SelectiveChoiceState {
   }
 
   void AppendHistory(const string& text) {
+    new_lines = 0;
     const auto suffix = LastUnicodeCharacters(history + text, kMaxHistory);
     // The scorer takes no control characters and no invalid text.
     if (!suffix || std::any_of(suffix->begin(), suffix->end(), IsControl))
@@ -254,6 +265,10 @@ struct SelectiveChoiceState {
     }
     // Only a prompt backspace over a single character is a certain undo.
     if (key.keycode() == XK_BackSpace && !key.modifier()) {
+      if (new_lines > 0) {
+        --new_lines;
+        return;
+      }
       if (feedback.serial && !feedback.undo && committed_size == kHanBytes &&
           touched - committed < kUndoTime) {
         history = history_before_commit;
@@ -274,6 +289,7 @@ struct SelectiveChoiceState {
     // The client inserts these itself. A new line leaves the text before it.
     if (key.keycode() == XK_Return || key.keycode() == XK_KP_Enter) {
       committed_size = 0;
+      ++new_lines;
       return;
     }
     if (key.keycode() >= XK_space && key.keycode() <= XK_asciitilde) {
@@ -307,7 +323,7 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
             if (IsEligible(context_))
               Consider(state.get());
             else
-              state->EndAttempt();
+              state->Block();
           }
         } catch (...) {
           state->Reset();

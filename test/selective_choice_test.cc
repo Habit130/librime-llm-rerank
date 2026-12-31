@@ -518,6 +518,21 @@ TEST_F(SelectiveChoiceTest, BackspaceRemovesTheLastCharacter) {
   EXPECT_EQ("0", scorer_->Fields()[4]) << "only the comma was withdrawn";
 }
 
+TEST_F(SelectiveChoiceTest, BackspaceTakesANewLineAwayFirst) {
+  Type("li", 0);
+  Press(XK_Return);
+  Press(XK_BackSpace);
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("e9878c", scorer_->Fields()[5]);
+  Select(1);
+  CommitOther(",", "，");
+  Press(XK_Return);
+  Press(XK_BackSpace);
+  Press(XK_BackSpace);
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("e9878ce58a9b", scorer_->Fields()[5]);
+}
+
 TEST_F(SelectiveChoiceTest, FollowsNothingWhileTypingEnglish) {
   Type("li", 0);
   context()->set_option("ascii_mode", true);
@@ -587,6 +602,47 @@ TEST_F(SelectiveChoiceTest, AnEditedCompositionIsLeftAlone) {
   context()->Clear();
   context()->update_notifier()(context());
   EXPECT_NE(kWords, Show("gongyuan", Words(kWords, 8)));
+}
+
+TEST_F(SelectiveChoiceTest, EditingOutsideThePlainInputCountsAsEditing) {
+  scorer_->choice = 1;
+  const auto show_at = [this](const string& input, size_t caret) {
+    Show(input, Words(kWords, input.size()));
+    context()->set_caret_pos(caret);
+    return Texts(filter_->Apply(
+        New<ListTranslation>(Words(kWords, input.size())), nullptr));
+  };
+  const vector<std::function<void()>> edits{
+      [&] { show_at("gongyuan", 4); },
+      [&] { Show("gongyuan'", Words(kWords, 8)); },
+      [&] { Show(string(33, 'a'), Words(kWords, 33)); },
+      [&] {
+        context()->set_input("gongyuan");
+        context()->composition().clear();
+        for (int start : {0, 4})
+          context()->composition().push_back(Segment(start, start + 4));
+        Texts(filter_->Apply(New<ListTranslation>(Words({"元"}, 8)), nullptr));
+      },
+  };
+  for (bool seen : {true, false}) {
+    for (size_t i = 0; i < edits.size(); ++i) {
+      Type("li", 0);
+      if (seen)
+        EXPECT_NE(kWords, Show("gongyuan", Words(kWords, 8))) << i;
+      edits[i]();
+      const auto frames = scorer_->frames.size();
+      EXPECT_EQ(kWords, Show("gongyuan", Words(kWords, 8))) << i << seen;
+      EXPECT_EQ(kWords, Show("gongyuang", Words(kWords, 9))) << i << seen;
+      EXPECT_EQ(frames, scorer_->frames.size()) << i << seen;
+      Select(1);
+      EXPECT_NE(kWords, Show("gongyuan", Words(kWords, 8)))
+          << "the next composition is new";
+      EXPECT_EQ("0", scorer_->Fields()[2]) << "and learns nothing from it";
+      EXPECT_NE("-", scorer_->Fields()[5]);
+      context()->Clear();
+      context()->update_notifier()(context());
+    }
+  }
 }
 
 class ProcessChoiceScorerTest : public ::testing::Test {
