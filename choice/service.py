@@ -24,10 +24,10 @@ from eval.choice_context import (RANK_NAMES, STOP_NAMES, ContextHistory, Context
                                  Frame, Pending, Ready, propose)
 from eval.choice_history import WORD_TYPES, Candidate, Query, valid_code, valid_word
 
-PROTOCOL = b"READY 2\n"
+PROTOCOL = b"READY 3\n"
 IDLE_EXIT = 300
 SESSION_PAUSE = 90.
-MARGIN = 2.5
+MARGIN = 1.5
 MAX_ROW = 4096
 
 
@@ -94,6 +94,12 @@ def _candidate(code, field):
     return Candidate(text, 0, len(code), source, True), quality
 
 
+def _continues(context, preceding, chosen):
+    """Whether the word still stands in the text, perhaps with more after it."""
+    return any(context == (preceding + chosen + context[end:])[-64:]
+               for end in range(len(chosen), len(context) + 1))
+
+
 class Service:
     """Turns request rows into the index of the word to put first."""
 
@@ -123,7 +129,7 @@ class Service:
         if undo:
             if len(chosen) == 1 and self._last.preceding == context:
                 self._undone = self._last.code, chosen
-        elif context == (self._last.preceding + chosen)[-64:]:
+        elif _continues(context, self._last.preceding, chosen):
             self._history.observe(self._profile.before_event + self._attempt,
                                   self._last, rank, chosen)
 
@@ -135,7 +141,7 @@ class Service:
         context = "" if context == "-" else bytes.fromhex(context).decode()
         if (serial <= self.serial or session <= 0 or attempt <= 0 or undo not in (0, 1)
                 or not valid_code(code) or len(fields) > 5 or len(context) > 64
-                or not all("\u3400" <= ch <= "\u9fff" for ch in context)):
+                or any(ch < " " or ch == "\x7f" for ch in context)):
             raise ValueError("Invalid request")
         now = time.monotonic()
         if session != self._session or now - self._seen > SESSION_PAUSE:

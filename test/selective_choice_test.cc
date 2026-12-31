@@ -188,6 +188,32 @@ class SelectiveChoiceTest : public ::testing::Test {
 
   Context* context() { return engine_->context(); }
 
+  void Press(int keycode, int modifier = 0) {
+    context()->unhandled_key_notifier()(context(),
+                                        KeyEvent(keycode, modifier));
+  }
+
+  // Types and commits one of 里 and 力.
+  void Type(const string& input, size_t index) {
+    Show(input, Words({"里", "力"}, input.size()));
+    Select(index);
+  }
+
+  // Commits something that is no choice among words, as punctuation is.
+  void CommitOther(const string& input, const string& text) {
+    context()->set_input(input);
+    context()->composition().clear();
+    Segment segment(0, static_cast<int>(input.size()));
+    segment.tags.insert("punct");
+    segment.status = Segment::kSelected;
+    segment.menu = New<Menu>();
+    segment.menu->AddTranslation(New<ListTranslation>(
+        vector<an<Candidate>>{New<SimpleCandidate>("punct", 0, input.size(), text)}));
+    segment.menu->Prepare(1);
+    context()->composition().push_back(segment);
+    context()->Commit();
+  }
+
   // What the user sees for this input, with the menu left open for a commit.
   vector<string> Show(const string& input, vector<an<Candidate>> items) {
     context()->set_input(input);
@@ -404,9 +430,47 @@ TEST_F(SelectiveChoiceTest, RollingCommitsAreContextButNotEvidence) {
   EXPECT_EQ("0", fields[2]) << "no earlier frame is settled by it";
   EXPECT_EQ("-1", fields[3]);
   EXPECT_EQ("e591a8e69cab", fields[5]);
+}
+
+TEST_F(SelectiveChoiceTest, PunctuationAndTypedCharactersStayInTheText) {
+  Show("li", Words({"里", "力"}, 2));
+  Select(1);
+  Show("li", Words({"里", "力"}, 2));
+  const auto word = scorer_->Fields();
   context()->Clear();
-  context()->set_property("rolling_commit", "ok");
-  Show("gongyuan", Words(kWords, 8));
+  context()->update_notifier()(context());
+  Type("li", 1);
+  CommitOther(",", "，");
+  Press(XK_Shift_L);
+  Press('?', kShiftMask);
+  Press(XK_Return);
+  Press('8');
+  const auto frames = scorer_->frames.size();
+  Show("li", Words({"里", "力"}, 2));
+  ASSERT_EQ(frames + 1, scorer_->frames.size());
+  const auto fields = scorer_->Fields();
+  EXPECT_EQ(word[0], fields[0]) << "same session";
+  EXPECT_EQ("e58a9be58a9befbc8c3f38", fields[5]);
+  EXPECT_EQ("1", fields[3]) << "the word before them still counts";
+}
+
+TEST_F(SelectiveChoiceTest, KeepsAtMost64WholeCharacters) {
+  for (int i = 0; i < 40; ++i) {
+    Type("li", 0);
+    CommitOther(",", "，");
+  }
+  CommitOther("x", "😀");
+  Show("li", Words({"里", "力"}, 2));
+  const string text = scorer_->Fields()[5];
+  EXPECT_EQ(63 * 6 + 8, text.size());
+  EXPECT_EQ("efbc8c", text.substr(0, 6));
+  EXPECT_EQ("f09f9880", text.substr(text.size() - 8));
+}
+
+TEST_F(SelectiveChoiceTest, ControlCharactersNeverReachTheScorer) {
+  Type("li", 0);
+  CommitOther("x", "a\tb");
+  Show("li", Words({"里", "力"}, 2));
   EXPECT_EQ("-", scorer_->Fields()[5]);
 }
 
@@ -434,7 +498,44 @@ TEST_F(SelectiveChoiceTest, PromptBackspaceWithdrawsOneCharacter) {
   context()->unhandled_key_notifier()(context(), backspace);
   context()->unhandled_key_notifier()(context(), backspace);
   Show("li", Words({"里", "力"}, 2));
-  EXPECT_NE(session, scorer_->Fields()[0]) << "deleting further is a reset";
+  EXPECT_EQ(session, scorer_->Fields()[0]);
+  EXPECT_EQ("0", scorer_->Fields()[2]) << "deleting further settles nothing";
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
+TEST_F(SelectiveChoiceTest, BackspaceRemovesTheLastCharacter) {
+  Show("gongyuan", Words(kWords, 8));
+  Select(0);
+  Press(XK_BackSpace);
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("e585ac", scorer_->Fields()[5]);
+  EXPECT_EQ("0", scorer_->Fields()[2]) << "a changed word is not a choice";
+  Select(0);
+  CommitOther(",", "，");
+  Press(XK_BackSpace);
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("e585ace9878c", scorer_->Fields()[5]);
+  EXPECT_EQ("0", scorer_->Fields()[4]) << "only the comma was withdrawn";
+}
+
+TEST_F(SelectiveChoiceTest, FollowsNothingWhileTypingEnglish) {
+  Type("li", 0);
+  context()->set_option("ascii_mode", true);
+  Press('a');
+  CommitOther("x", "secret");
+  context()->set_option("ascii_mode", false);
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
+TEST_F(SelectiveChoiceTest, ACancelledCompositionKeepsTheTextBeforeIt) {
+  Type("li", 0);
+  Show("gongyuan", Words(kWords, 8));
+  context()->abort_notifier()(context());
+  context()->Clear();
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("e9878c", scorer_->Fields()[5]);
+  EXPECT_EQ("0", scorer_->Fields()[2]);
 }
 
 TEST_F(SelectiveChoiceTest, WithdrawsOneCharacterFromAFullHistory) {
@@ -461,7 +562,7 @@ TEST_F(SelectiveChoiceTest, ForgetsTextOnAnyDiscontinuity) {
                context()->set_option("ascii_mode", false); },
       [this] { context()->unhandled_key_notifier()(
                    context(), KeyEvent(XK_Left, 0)); },
-      [this] { context()->abort_notifier()(context()); },
+      [this] { Press('a', kControlMask); },
   };
   for (size_t i = 0; i < breaks.size(); ++i) {
     Show("li", Words({"里", "力"}, 2));
@@ -522,7 +623,7 @@ class ProcessChoiceScorerTest : public ::testing::Test {
 };
 
 TEST_F(ProcessChoiceScorerTest, AnswersOnceTheChildIsReady) {
-  Run("echo 'READY 2'\nwhile read n f; do echo \"$n 3\"; done\n");
+  Run("echo 'READY 3'\nwhile read n f; do echo \"$n 3\"; done\n");
   EXPECT_EQ(3, Ask());
   EXPECT_GT(serial_, 0);
   const auto before = serial_;
@@ -541,7 +642,7 @@ TEST_F(ProcessChoiceScorerTest, NeverWaitsForAChildThatIsLoading) {
 }
 
 TEST_F(ProcessChoiceScorerTest, DropsALateAnswerAndRecovers) {
-  Run("echo 'READY 2'\nread n f; sleep 0.3; echo \"$n 3\"\n"
+  Run("echo 'READY 3'\nread n f; sleep 0.3; echo \"$n 3\"\n"
       "while read n f; do echo \"$n 2\"; done\n");
   uint64_t serial = 0;
   // Reach the ready state, then send the frame that is answered late.
@@ -559,8 +660,8 @@ TEST_F(ProcessChoiceScorerTest, DropsALateAnswerAndRecovers) {
 TEST_F(ProcessChoiceScorerTest, RejectsAnotherProtocolAndBadAnswers) {
   for (const char* script :
        {"echo READY\nwhile read n f; do echo \"$n 1\"; done\n",
-        "echo 'READY 2'\nwhile read n f; do echo \"$n 7\"; done\n",
-        "echo 'READY 2'\nwhile read n f; do echo \"9$n 1\"; done\n",
+        "echo 'READY 3'\nwhile read n f; do echo \"$n 7\"; done\n",
+        "echo 'READY 3'\nwhile read n f; do echo \"9$n 1\"; done\n",
         "exit 1\n"}) {
     Run(script);
     uint64_t serial = 0;

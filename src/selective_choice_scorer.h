@@ -35,7 +35,7 @@ class SelectiveChoiceScorer {
 // or fails, every query returns 0.
 //
 // A request is "<serial> <frame>\n" and a reply is "<serial> <digit>\n". The
-// child first announces the protocol version with "READY 2\n". It exits when
+// child first announces the protocol version with "READY 3\n". It exits when
 // the socket closes.
 class ProcessChoiceScorer : public SelectiveChoiceScorer {
  public:
