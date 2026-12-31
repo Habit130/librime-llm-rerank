@@ -23,6 +23,7 @@
 #include <rime/ticket.h>
 
 #include "input_archive_session.h"
+#include "rerank_plan.h"
 
 namespace rime {
 
@@ -49,7 +50,7 @@ bool ArchivesInput(Config* config) {
   return false;
 }
 
-// One other choice in twenty is enough to leave a word to the user.
+// Require at least twenty uses for each use of a competing word.
 constexpr int kDominance = 20;
 constexpr size_t kMaxInput = 100;
 
@@ -107,7 +108,22 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
   characters_ahead_ = std::max(characters_ahead_, 1);
   min_uses_ = std::max(min_uses_, 1);
   min_single_uses_ = std::max(min_single_uses_, min_uses_);
-  const Ticket source(ticket.engine, "translator");
+  Ticket source(ticket.engine, "translator");
+  source.schema = ticket.schema;
+  translator_ = std::make_unique<TranslatorOptions>(source);
+  // The mouse and the host can edit, cancel or retarget between key events.
+  auto* ctx = engine_->context();
+  connections_.push_back(ctx->update_notifier().connect([this](Context* c) {
+    if (c->input().empty() || c->caret_pos() != c->input().size())
+      Reset();
+  }));
+  connections_.push_back(ctx->option_update_notifier().connect(
+      [this](Context*, const string&) { Reset(); }));
+  connections_.push_back(ctx->property_update_notifier().connect(
+      [this](Context*, const string& name) {
+        if (name == "client_app")
+          Reset();
+      }));
   if (auto component = Dictionary::Require("dictionary"))
     dictionary_.reset(component->Create(source));
   if (auto component = UserDictionary::Require("user_dictionary"))
@@ -116,13 +132,16 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
       user_dictionary_->Load()) {
     user_dictionary_->Attach(dictionary_->primary_table(),
                              dictionary_->prism());
-    lookup_ = [this](const string& code, const string& word) {
-      return LookUp(code, word);
+    lookup_ = [this](const string& code, const string& word, char next) {
+      return LookUp(code, word, next);
     };
   }
 }
 
-RollingCommitProcessor::~RollingCommitProcessor() = default;
+RollingCommitProcessor::~RollingCommitProcessor() {
+  for (auto& connection : connections_)
+    connection.disconnect();
+}
 
 void RollingCommitProcessor::Reset() {
   input_.clear();
@@ -130,7 +149,8 @@ void RollingCommitProcessor::Reset() {
 }
 
 WordUse RollingCommitProcessor::LookUp(const string& code,
-                                       const string& word) const {
+                                       const string& word,
+                                       char next) const {
   WordUse use;
   SyllableGraph graph;
   Syllabifier syllabifier;
@@ -147,8 +167,22 @@ WordUse RollingCommitProcessor::LookUp(const string& code,
     const auto entry = entries.Peek();
     if (!entry)
       break;
-    if (entry->commit_count > 0)
-      (entry->text == word ? use.chosen : use.others) += entry->commit_count;
+    if (entry->commit_count <= 0)
+      continue;
+    if (entry->text != word) {
+      use.others += entry->commit_count;
+      continue;
+    }
+    if (entry->code.empty())
+      continue;
+    const auto last =
+        dictionary_->primary_table()->GetSyllableById(entry->code.back());
+    if (last.empty())
+      continue;
+    use.chosen += entry->commit_count;
+    // For example, the n after fa could start a new word or complete fan.
+    if (dictionary_->prism()->HasKey(last + next))
+      use.can_extend = true;
   }
   return use;
 }
@@ -159,11 +193,17 @@ bool RollingCommitProcessor::ReadWords(Context* ctx,
                                        vector<Word>* words) const {
   const string& input = ctx->input();
   if (!ctx->get_option("zh_hans") || ctx->get_option("ascii_mode") ||
+      ctx->get_option("dumb") || ctx->get_option("_hide_candidate") ||
       ctx->get_option("rolling_commit_off") || !IsPlainInput(input) ||
       ctx->caret_pos() != input.size() || ctx->composition().size() != 1)
     return false;
   const Segment& segment = ctx->composition().back();
-  if (segment.status >= Segment::kSelected || segment.selected_index != 0)
+  // GetSelectedCandidate can pull a new, unseen candidate from the engine.
+  if (segment.start != 0 || segment.end != input.size() ||
+      segment.status >= Segment::kSelected || segment.selected_index != 0 ||
+      segment.HasTag("paging") || !segment.menu ||
+      !segment.menu->candidate_count() ||
+      translator_->IsUserDictDisabledFor(input))
     return false;
   const auto shown = segment.GetSelectedCandidate();
   if (!shown || shown->start() != 0 || shown->end() != input.size())
@@ -173,44 +213,67 @@ bool RollingCommitProcessor::ReadWords(Context* ctx,
   if (!sentence ||
       sentence->components().size() != sentence->word_lengths().size())
     return false;
-  const string text = shown->text();
+  const string& text = shown->text();
+  // Validate UTF-8 before slicing. The C commit API stops at the first NUL.
+  if (text.find('\0') != string::npos || !LastUnicodeCharacters(text, 0))
+    return false;
   size_t end = 0;
   size_t at = 0;
   for (size_t i = 0; i < sentence->components().size(); ++i) {
-    Word word;
-    word.entry = sentence->components()[i].text;
-    word.characters = CountCharacters(word.entry);
-    word.text_size = PrefixSize(text, at, word.characters);
-    if (!word.characters || word.text_size == string::npos)
+    const size_t length = sentence->word_lengths()[i];
+    if (!length || length > input.size() - end)
       return false;
-    word.text = text.substr(at, word.text_size);
-    at += word.text_size;
-    end += sentence->word_lengths()[i];
+    Word word;
+    const auto& entry = sentence->components()[i];
+    word.entry = entry.text;
+    // librime counts the input bytes covered by normal spellings.
+    word.full_spelling = entry.IsExactMatch() && entry.quality_len == length;
+    word.familiar = entry.commit_count >= min_uses_;
+    word.characters = CountCharacters(word.entry);
+    const size_t bytes = PrefixSize(text, at, word.characters);
+    if (!word.characters || bytes == string::npos)
+      return false;
+    word.text = text.substr(at, bytes);
+    at += bytes;
+    end += length;
     word.end = end;
     words->push_back(std::move(word));
   }
   return end == input.size() && at == text.size();
 }
 
-size_t RollingCommitProcessor::CountSettled(const vector<Word>& words,
+size_t RollingCommitProcessor::CountSettled(vector<Word>& words,
                                             const string& input) const {
   size_t ahead = 0;
   for (const auto& word : words)
     ahead += word.characters;
   size_t start = 0;
   size_t count = 0;
-  for (const auto& word : words) {
+  for (auto& word : words) {
     ahead -= word.characters;
     // A single character is far more often the wrong one, so it needs a longer
     // record and twice the text after it.
     const bool single = word.characters == 1;
-    if (word.keys < stable_keys_ ||
+    if (!word.full_spelling || word.rejected || word.keys < stable_keys_ ||
         ahead < static_cast<size_t>(characters_ahead_) * (single ? 2 : 1))
       break;
-    const WordUse use =
-        lookup_(input.substr(start, word.end - start), word.entry);
+    // The lookahead above always leaves at least one more word. A repeated
+    // single character or a repeated full word may be a single longer phrase.
+    const auto& next = words[count + 1];
+    if (word.text == next.text && (single || next.full_spelling))
+      break;
+    const auto use = lookup_(input.substr(start, word.end - start), word.entry,
+                             input[word.end]);
     if (use.chosen < (single ? min_single_uses_ : min_uses_) ||
-        use.others * kDominance > use.chosen)
+        use.others > use.chosen / kDominance) {
+      // A longer suffix cannot strengthen the record for this exact word.
+      word.rejected = true;
+      break;
+    }
+    // When a single competing choice would veto the word, require a clear
+    // boundary and either full spelling or prior uses of the following word.
+    if (use.chosen < kDominance &&
+        (use.can_extend || (!next.full_spelling && !next.familiar)))
       break;
     start = word.end;
     ++count;
@@ -241,7 +304,10 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
   bool same = extended;
   for (size_t i = 0; i < words.size(); ++i) {
     same = same && i < words_.size() && words_[i].end == words[i].end &&
-           words_[i].text == words[i].text;
+           words_[i].text == words[i].text &&
+           words_[i].entry == words[i].entry &&
+           words_[i].full_spelling == words[i].full_spelling;
+    words[i].rejected = same && words_[i].rejected;
     words[i].keys = same ? words_[i].keys + 1 : 1;
   }
   const size_t count = CountSettled(words, input);

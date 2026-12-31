@@ -5,6 +5,8 @@
 #ifndef RIME_ROLLING_COMMIT_PROCESSOR_H_
 #define RIME_ROLLING_COMMIT_PROCESSOR_H_
 
+#include <cstdint>
+
 #include <rime/common.h>
 #include <rime/processor.h>
 
@@ -12,12 +14,14 @@ namespace rime {
 
 class Context;
 class Dictionary;
+class TranslatorOptions;
 class UserDictionary;
 
 // How often the user has chosen a word for a code, and anything else for it.
 struct WordUse {
-  int chosen = 0;
-  int others = 0;
+  int64_t chosen = 0;
+  int64_t others = 0;
+  bool can_extend = false;
 };
 
 // Commits the settled leading words of a long composition while the user types
@@ -26,7 +30,8 @@ struct WordUse {
 // See docs/rolling-commit.md.
 class RollingCommitProcessor : public Processor {
  public:
-  using UseLookup = function<WordUse(const string& code, const string& word)>;
+  using UseLookup =
+      function<WordUse(const string& code, const string& word, char next)>;
 
   explicit RollingCommitProcessor(const Ticket& ticket);
   ~RollingCommitProcessor() override;
@@ -38,17 +43,19 @@ class RollingCommitProcessor : public Processor {
 
  private:
   struct Word {
-    size_t end = 0;        // In the input.
-    size_t text_size = 0;  // Bytes of the displayed text.
+    size_t end = 0;  // In the input.
     size_t characters = 0;
     int keys = 0;  // Consecutive keys that left everything up to here alone.
+    bool full_spelling = false;
+    bool familiar = false;
+    bool rejected = false;
     string text;   // As displayed.
     string entry;  // As in the dictionary.
   };
 
   bool ReadWords(Context* ctx, vector<Word>* words) const;
-  size_t CountSettled(const vector<Word>& words, const string& input) const;
-  WordUse LookUp(const string& code, const string& word) const;
+  size_t CountSettled(vector<Word>& words, const string& input) const;
+  WordUse LookUp(const string& code, const string& word, char next) const;
   void Reset();
 
   bool enabled_ = false;
@@ -59,6 +66,8 @@ class RollingCommitProcessor : public Processor {
   string input_;
   vector<Word> words_;
   UseLookup lookup_;
+  vector<connection> connections_;
+  the<TranslatorOptions> translator_;
   the<Dictionary> dictionary_;
   the<UserDictionary> user_dictionary_;
 };

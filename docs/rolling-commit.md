@@ -11,11 +11,16 @@ enough text follows it, the next letter sends 我们 and leaves the rest composi
 punctuation and Escape work as before on what is left.
 
 - It acts only on a lowercase letter without modifiers. Any other key means the user is deciding,
-  and the count of stable keys starts over.
+  and the count of stable keys starts over. Clearing the composition, moving the caret away from
+  the end, changing an option or receiving a client change also resets the count, even if it
+  happens between keystrokes.
 - It judges what the composition showed before that letter. It never sends anything that the user
   hasn't seen as the first candidate.
 - It works on `luna_pinyin` with `zh_hans` on, for one untouched segment of plain letters with the
-  caret at the end and the first candidate highlighted.
+  caret at the end and the first candidate highlighted. It skips a segment marked for paging,
+  even after a return to the first page. It never pulls candidates to make this decision.
+- It stays out of `dumb` mode, hidden menus and inputs that match
+  `translator/disable_user_dict_for_patterns`.
 - A word is what the engine used to build the sentence. That can be a longer phrase from its
   vocabulary, such as 我们今天. A phrase without a record of its own stops the processor, even when the
   user often types its parts.
@@ -26,14 +31,27 @@ A word is sent when all of these hold:
 
 | Condition | Default |
 | --- | --- |
-| The word and everything before it stayed the same for `stable_keys` keys | 3 |
+| Displayed text, dictionary entries and input boundaries stayed the same through this word for `stable_keys` keys | 3 |
 | At least `characters_ahead` characters follow it, twice as many after a single character | 2 |
 | The user dictionary has the word for this code at least `min_uses` times | 3 |
 | For a single character, at least `min_single_uses` times | 50 |
 | Other words for this code have at most one use for every twenty of this one | fixed |
 
-"This code" covers every spelling that the schema accepts, so a record for `women` also counts when
-the user types `wm`. Competing words are matched just as broadly.
+Only fully spelled words can go. For example, a record for `women` cannot send 我们 for `wm`.
+The processor checks the spelling information on each component of the first candidate. It
+keeps repeated single characters and adjacent copies of the same fully spelled word together
+for manual confirmation while they appear that way.
+
+With fewer than twenty uses, one competing choice would be enough to stop the word. Two extra
+checks apply in that case.
+
+- If the first letter after the word can extend its last syllable, leave the word editable.
+  For instance, in `kaifanianqing` the `n` after `kaifa` could also finish `fan`.
+- Wait until the following word is fully spelled or its dictionary entry has at least `min_uses`
+  confirmations. That following word still has to pass every check before it can go itself.
+
+A failed count or competition check is remembered only as long as the same prefix keeps growing
+without interruption. The processor checks again after an edit or a change to the prefix.
 
 Stability alone isn't enough: a wrong homophone is often just as stable as the right one. The user's
 own record is what separates them. It also means that a new user dictionary sends nothing at first.
@@ -71,7 +89,8 @@ The switch option `rolling_commit_off` turns it off within a session.
 
 ## Tests
 
-`test/rolling_commit_test.cc` covers the rules with a fake dictionary and a composition built by
-hand. No test covers the dictionary lookup, the real segmentation or live typing. Replay unbroken
-pinyin through a throwaway user directory before changing a threshold, and report the wrong words as
-well as the share of the text that is sent.
+`test/rolling_commit_test.cc` covers the decision rules with a fake dictionary. It also runs
+a real engine against a temporary dictionary to check learning from explicit choices, an
+ambiguous spelling, the triggering letter and the final space. It does not exercise macOS text
+clients. Replay unbroken pinyin through a throwaway user directory before changing a threshold,
+and report the wrong words as well as the share of the text that is sent.
