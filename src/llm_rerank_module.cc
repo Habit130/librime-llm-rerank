@@ -12,6 +12,7 @@
 #include "llm_rerank_filter.h"
 #include "llm_rerank_recorder.h"
 #include "recorder_coordinator.h"
+#include "selective_choice_filter.h"
 
 static void rime_llm_rerank_initialize() {
   using namespace rime;
@@ -20,6 +21,7 @@ static void rime_llm_rerank_initialize() {
   Registry& r = Registry::instance();
   r.Register("llm_rerank", new Component<LlmRerankFilter>);
   r.Register("llm_rerank_recorder", new Component<LlmRerankRecorder>);
+  r.Register("selective_choice", new Component<SelectiveChoiceFilter>);
 }
 
 static void rime_llm_rerank_finalize() {

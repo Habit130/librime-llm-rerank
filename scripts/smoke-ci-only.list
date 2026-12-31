@@ -13,6 +13,7 @@ daemon/test_status.py
 eval/test_actionable_milestone_census.py
 eval/test_calibration.py
 eval/test_candidate_conditioned_benchmark.py
+eval/test_choice_background.py
 eval/test_fast_oracle.py
 eval/test_grid.py
 eval/test_hnswlib_ann.py
