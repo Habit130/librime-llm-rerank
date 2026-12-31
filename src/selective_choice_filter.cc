@@ -114,6 +114,7 @@ struct SelectiveChoiceState {
   string client;
   string history;
   string history_before_commit;
+  size_t committed_size = 0;
   string code;
   vector<string> words;  // In the engine's order.
   Feedback feedback;
@@ -136,6 +137,7 @@ struct SelectiveChoiceState {
     feedback = {};
     history.clear();
     history_before_commit.clear();
+    committed_size = 0;
     session = ++next_id;
     committed = {};
   }
@@ -186,6 +188,7 @@ struct SelectiveChoiceState {
       feedback.rank = static_cast<int>(word - words.begin());
     }
     history_before_commit = history;
+    committed_size = text.size();
     history += text;
     if (history.size() > kMaxHistory)
       history.erase(0, history.size() - kMaxHistory);
@@ -199,7 +202,7 @@ struct SelectiveChoiceState {
     // Only a prompt backspace over a single character is a certain undo.
     if (key.keycode() == XK_BackSpace && !key.modifier() &&
         !ctx->IsComposing() && feedback.serial && !feedback.undo &&
-        history.size() == history_before_commit.size() + kHanBytes &&
+        committed_size == kHanBytes &&
         Clock::now() - committed < kUndoTime &&
         ctx->get_property("client_app") == client) {
       history = history_before_commit;
@@ -251,6 +254,15 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
         break;
       if (buffered_.insert(candidate->text()).second)
         cache_.push_back(candidate);
+      translation_->Next();
+    }
+    // The uniquifier upstream checked the next candidate only against what the
+    // menu shows, not against this buffer. Never leave a repeat there: the menu
+    // would take it directly once the buffer is empty.
+    while (!translation_->exhausted()) {
+      auto next = translation_->Peek();
+      if (!next || !buffered_.count(next->text()))
+        break;
       translation_->Next();
     }
     return !translation_->exhausted();

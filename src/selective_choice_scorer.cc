@@ -36,6 +36,12 @@ bool IsPrivateFile(const string& path) {
          info.st_uid == getuid() && !(info.st_mode & 0077);
 }
 
+bool IsOwnDirectory(const string& path) {
+  struct stat info {};
+  return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode) &&
+         info.st_uid == getuid() && !(info.st_mode & 0022);
+}
+
 vector<char*> Pointers(const vector<string>& values) {
   vector<char*> result;
   for (const auto& value : values)
@@ -58,7 +64,8 @@ std::shared_ptr<SelectiveChoiceScorer> ProcessChoiceScorer::ForRuntime(
   static std::mutex mutex;
   static map<string, std::shared_ptr<SelectiveChoiceScorer>> scorers;
   const string service = directory + "/service.py";
-  if (directory.empty() || directory[0] != '/' || !IsPrivateFile(service) ||
+  if (directory.empty() || directory[0] != '/' ||
+      !IsOwnDirectory(directory) || !IsPrivateFile(service) ||
       !IsPrivateFile(directory + "/manifest.json"))
     return nullptr;
   std::lock_guard<std::mutex> lock(mutex);

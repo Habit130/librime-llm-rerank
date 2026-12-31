@@ -50,8 +50,8 @@ class ProcessChoiceScorer : public SelectiveChoiceScorer {
             uint64_t* serial) override;
 
   // The process-wide scorer for an installed runtime directory, shared by all
-  // sessions so the model loads once. Null unless service.py and manifest.json
-  // are regular files that only this user can access.
+  // sessions so the model loads once. Null unless only this user can change the
+  // directory, and service.py and manifest.json are files only they can access.
   static std::shared_ptr<SelectiveChoiceScorer> ForRuntime(
       const string& directory);
 

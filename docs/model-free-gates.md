@@ -87,6 +87,8 @@ gate's skips are exactly:
 - `eval/test_personal_lora_eval_objective.py` `BatchScoringTest`, 4 cases:
   `the mlx runtime is not installed here`. This is the MLX batch scorer
   against a numpy reference. It loads no model weights.
+- `eval/test_choice_background.py` `KernelTest`, 2 cases, only on a machine without ARM SME:
+  `needs ARM SME`. This is the CPU kernel against numpy. It loads no model weights.
 - `daemon/test_accelerate.py` runs when vecLib is available. It is not a
   skip on this host.
 - `eval/test_public_layer.py`

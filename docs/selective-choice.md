@@ -34,8 +34,10 @@ process announces a protocol version, and the filter ignores any other version.
 ## Privacy
 
 Session text is at most 64 characters, and it is held only in memory by the filter and the
-process. Both forget it when the client application changes, after 90 seconds without input, and
-on any key or commit the filter doesn't fully understand. The process runs in a sandbox without
+process. Neither uses it any more once the client application changes, 90 seconds pass without
+input, or the filter meets a key or commit it doesn't fully understand. No timer erases it: the
+filter clears it with the next input, and the process with the next request or when it exits. The
+process runs in a sandbox without
 network access, file writes or child processes. It keeps no log.
 
 The fitted coefficients, the models and the choices they come from are personal. They stay on
@@ -61,8 +63,9 @@ Recording can stay on: `llm_rerank` then sees the order after the move. The swit
 
 ## Runtime directory
 
-The user must own it, and nobody else may read `service.py` or `manifest.json`. A missing
-directory leaves the engine's order. It needs an Apple silicon Mac with SME and Homebrew's
+The user must own the directory, nobody else may write to it, and nobody else may read
+`service.py` or `manifest.json`. A directory that is missing or fails this check leaves the
+engine's order. It needs an Apple silicon Mac with SME and Homebrew's
 Python 3.11.
 
 | Path | Content |
@@ -74,7 +77,7 @@ Python 3.11.
 | `keystroke/` | `lm_step.ort`, `model.json` and `vocab.json` of the 8M foreground model. |
 | `background/` | `config.json`, `tokenizer.json` and `model.safetensors`, 8-bit with group size 64. |
 | `profile.json` | `version` 1, `before_event`, and the `stopping` and `ranking` coefficients by feature name. |
-| `manifest.json` | The SHA-256 of every other file. The process refuses to start on any difference. |
+| `manifest.json` | The SHA-256 of every other file. The process refuses to start on any difference. This detects damage and mixed versions. It is not a defense against someone who can write to the directory. |
 
 Changing the runtime is a live deployment and needs habit's go-ahead.
 

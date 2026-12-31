@@ -23,6 +23,7 @@
 #include <rime/deployer.h>
 #include <rime/engine.h>
 #include <rime/gear/translator_commons.h>
+#include <rime/gear/uniquifier.h>
 #include <rime/key_event.h>
 #include <rime/key_table.h>
 #include <rime/menu.h>
@@ -116,6 +117,17 @@ vector<an<Candidate>> Words(const vector<string>& texts, size_t end) {
   for (const auto& text : texts)
     items.push_back(Word(text, end));
   return items;
+}
+
+// Different single characters, from U+4E00 on.
+vector<string> HanWords(int count) {
+  vector<string> texts;
+  for (int i = 0; i < count; ++i) {
+    const int code = 0x4e00 + i;
+    texts.push_back({char(0xe0 | code >> 12), char(0x80 | (code >> 6 & 63)),
+                     char(0x80 | (code & 63))});
+  }
+  return texts;
 }
 
 vector<string> Texts(const an<Translation>& translation) {
@@ -302,23 +314,49 @@ TEST_F(SelectiveChoiceTest, OffersOnlyLeadingWordsForTheWholeInput) {
 }
 
 TEST_F(SelectiveChoiceTest, KeepsTheOrderWhenTheGroupHasNoVisibleEnd) {
-  auto words = [](int count) {
-    vector<string> texts;
-    for (int i = 0; i < count; ++i) {
-      const int code = 0x4e00 + i;
-      texts.push_back({char(0xe0 | code >> 12), char(0x80 | (code >> 6 & 63)),
-                       char(0x80 | (code & 63))});
-    }
-    return texts;
-  };
   scorer_->choice = 1;
-  auto texts = words(100);
+  auto texts = HanWords(100);
   auto expected = texts;
   std::swap(expected[0], expected[1]);
   EXPECT_EQ(expected, Show("yi", Words(texts, 2)));
   context()->Clear();
-  texts = words(300);
+  texts = HanWords(300);
   EXPECT_EQ(texts, Show("yi", Words(texts, 2)));
+}
+
+TEST_F(SelectiveChoiceTest, RepeatsNoWordPastItsBuffer) {
+  // The uniquifier compares only with what the menu already shows, so a repeat
+  // of a word that is still buffered here passes it.
+  auto shown = [this](const vector<string>& texts, bool filtered) {
+    context()->Clear();
+    context()->set_input("li");
+    Segment segment(0, 2);
+    context()->composition().push_back(segment);
+    Uniquifier uniquifier{Ticket()};
+    Menu menu;
+    menu.AddTranslation(New<ListTranslation>(Words(texts, 2)));
+    menu.AddFilter(&uniquifier);
+    if (filtered)
+      menu.AddFilter(filter_.get());
+    vector<string> result;
+    for (size_t i = 0; auto candidate = menu.GetCandidateAt(i); ++i)
+      result.push_back(candidate->text());
+    return result;
+  };
+  for (int choice : {0, 1}) {
+    scorer_->choice = choice;
+    // Repeats right after the page, after each larger window, and at the end.
+    for (size_t position : {5, 32, 64, 128, 200}) {
+      auto texts = HanWords(200);
+      for (const auto& repeat : {texts[4], texts[0], texts[4]})
+        texts.insert(texts.begin() + position, repeat);
+      auto expected = shown(texts, false);
+      ASSERT_EQ(200, expected.size());
+      if (choice)
+        std::swap(expected[0], expected[1]);
+      EXPECT_EQ(expected, shown(texts, true)) << choice << " " << position;
+    }
+  }
 }
 
 TEST_F(SelectiveChoiceTest, ReadsNothingBeforeTheMenuAsks) {
@@ -382,6 +420,23 @@ TEST_F(SelectiveChoiceTest, PromptBackspaceWithdrawsOneCharacter) {
   context()->unhandled_key_notifier()(context(), backspace);
   Show("li", Words({"里", "力"}, 2));
   EXPECT_NE(session, scorer_->Fields()[0]) << "deleting further is a reset";
+}
+
+TEST_F(SelectiveChoiceTest, WithdrawsOneCharacterFromAFullHistory) {
+  for (int i = 0; i < 70; ++i) {
+    Show("li", Words({"里", "力"}, 2));
+    Select(0);
+  }
+  Show("li", Words({"里", "力"}, 2));
+  const auto full = scorer_->Fields();
+  EXPECT_EQ(64 * 6, full[5].size());
+  Select(1);
+  context()->unhandled_key_notifier()(context(), KeyEvent(XK_BackSpace, 0));
+  Show("li", Words({"里", "力"}, 2));
+  const auto fields = scorer_->Fields();
+  EXPECT_EQ("1", fields[4]);
+  EXPECT_EQ(full[0], fields[0]) << "same session";
+  EXPECT_EQ(full[5], fields[5]);
 }
 
 TEST_F(SelectiveChoiceTest, ForgetsTextOnAnyDiscontinuity) {
@@ -513,6 +568,10 @@ TEST_F(ProcessChoiceScorerTest, NeedsAPrivateRuntime) {
   auto scorer = ProcessChoiceScorer::ForRuntime(directory_.string());
   EXPECT_NE(nullptr, scorer);
   EXPECT_EQ(scorer, ProcessChoiceScorer::ForRuntime(directory_.string()));
+  chmod(directory_.c_str(), 0770);
+  EXPECT_EQ(nullptr, ProcessChoiceScorer::ForRuntime(directory_.string()));
+  chmod(directory_.c_str(), 0700);
+  EXPECT_NE(nullptr, ProcessChoiceScorer::ForRuntime(directory_.string()));
   chmod((directory_ / "service.py").c_str(), 0644);
   EXPECT_EQ(nullptr, ProcessChoiceScorer::ForRuntime(directory_.string()));
 }
