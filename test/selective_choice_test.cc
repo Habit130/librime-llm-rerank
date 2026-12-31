@@ -395,6 +395,21 @@ TEST_F(SelectiveChoiceTest, SendsSessionTextAndTheOriginalRank) {
   EXPECT_EQ("0", scorer_->Fields()[2]) << "reported once";
 }
 
+TEST_F(SelectiveChoiceTest, RollingCommitsAreContextButNotEvidence) {
+  Show("zhoumo", Words({"周末", "周默"}, 6));
+  context()->set_property("rolling_commit", "周末");
+  context()->set_property("rolling_commit", "");
+  Show("gongyuan", Words(kWords, 8));
+  const auto fields = scorer_->Fields();
+  EXPECT_EQ("0", fields[2]) << "no earlier frame is settled by it";
+  EXPECT_EQ("-1", fields[3]);
+  EXPECT_EQ("e591a8e69cab", fields[5]);
+  context()->Clear();
+  context()->set_property("rolling_commit", "ok");
+  Show("gongyuan", Words(kWords, 8));
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
 TEST_F(SelectiveChoiceTest, AcceptingItsOwnMoveIsNotEvidence) {
   scorer_->choice = 1;
   Show("gongyuan", Words(kWords, 8));

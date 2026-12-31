@@ -68,6 +68,9 @@ local scorer is confident that the preceding text calls for it. It is off by def
 runtime directory with private coefficients and models that are not shipped. See
 `docs/selective-choice.md`.
 
+`rolling_commit` is a processor that sends the settled leading words of a long composition while the
+user types on. It is off by default and doesn't rank anything. See `docs/rolling-commit.md`.
+
 ## Input archive
 
 Explicitly started, local-only input archive for later recording work
