@@ -189,11 +189,30 @@ struct SelectiveChoiceState {
     }
     history_before_commit = history;
     committed_size = text.size();
+    AppendHistory(text);
+    committed = touched = Clock::now();
+    EndAttempt();
+  }
+
+  // rolling_commit sent leading words to the client by itself. They are context
+  // for what follows, and say nothing about this filter's order.
+  void OnRollingCommit(Context* ctx, const string& text) {
+    if (ctx->get_property("client_app") != client || !IsHan(text)) {
+      Reset();
+      return;
+    }
+    feedback = {};
+    history_before_commit.clear();
+    committed_size = 0;
+    AppendHistory(text);
+    touched = Clock::now();
+    EndAttempt();
+  }
+
+  void AppendHistory(const string& text) {
     history += text;
     if (history.size() > kMaxHistory)
       history.erase(0, history.size() - kMaxHistory);
-    committed = touched = Clock::now();
-    EndAttempt();
   }
 
   void OnUnhandledKey(Context* ctx, const KeyEvent& key) {
@@ -449,9 +468,14 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
           state->Reset();
       }));
   connections_.push_back(ctx->property_update_notifier().connect(
-      [state](Context*, const string& property) {
-        if (property == "client_app")
+      [state](Context* c, const string& property) {
+        if (property == "client_app") {
           state->Reset();
+        } else if (property == "rolling_commit") {
+          const string text = c->get_property(property);
+          if (!text.empty())
+            state->OnRollingCommit(c, text);
+        }
       }));
 }
 

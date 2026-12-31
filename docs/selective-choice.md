@@ -29,6 +29,7 @@ process announces a protocol version, and the filter ignores any other version.
 - A move must be the only change to the order. It is refused when the words for the whole input
   don't visibly end within 256 candidates.
 - An edited composition gets no suggestion.
+- Text sent by [`rolling_commit`](rolling-commit.md) counts as context. It is no evidence about the order.
 - The process exits after five idle minutes, and the next word starts it again.
 
 ## Privacy
