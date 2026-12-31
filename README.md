@@ -61,6 +61,13 @@ python3 daemon/deploy.py health
 python3 daemon/deploy.py stop
 ```
 
+## Selective choice
+
+`selective_choice` is a second, separate filter: it promotes at most one of candidates 2–5 when a
+local scorer is confident that the preceding text calls for it. It is off by default and needs a
+runtime directory with private coefficients and models that are not shipped. See
+`docs/selective-choice.md`.
+
 ## Input archive
 
 Explicitly started, local-only input archive for later recording work

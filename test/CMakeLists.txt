@@ -19,6 +19,7 @@ if(NOT (WIN32 AND BUILD_SHARED_LIBS))
     recorder_coordinator_test.cc
     llm_rerank_recorder_test.cc
     input_archive_observation_test.cc
+    selective_choice_test.cc
     $<TARGET_OBJECTS:rime-llm-rerank-objs>)
   target_link_libraries(llm_rerank_test
     ${rime_library}
