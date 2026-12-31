@@ -26,6 +26,9 @@ if(NOT (WIN32 AND BUILD_SHARED_LIBS))
     ${rime_library}
     ${GTEST_LIBRARIES}
     sqlite3)
+  if(APPLE)
+    target_link_libraries(llm_rerank_test "-framework CoreFoundation")
+  endif()
   if(BUILD_SHARED_LIBS)
     target_compile_definitions(llm_rerank_test PRIVATE RIME_IMPORTS)
   endif()

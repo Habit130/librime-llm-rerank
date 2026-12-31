@@ -2,7 +2,7 @@
 
 `rolling_commit` lets a writer type through word boundaries. With `womenmingtian`, a
 subsequent letter can send 我们 and leave the remaining pinyin composing. A compatible
-frontend and local reader can also finish 明天 when the input stops. There is no timer
+frontend and local reader can also finish 明天 when the read completes. There is no timer
 and no synthetic Space. Space, digits, punctuation and Escape still act on what remains.
 
 ## Configuration
@@ -94,8 +94,9 @@ only on a normal letter append. All properties below start with `rolling_commit_
    frontend compares its arrival with recent intervals between letters for open
    spellings. If it arrived early, the frontend can request one `refine` read to
    prepare for the next clause. Only its `rolling_commit_refined` result can advance
-   the same ticket. After two fast results the frontend can keep the ticket until
-   the current input queue drains. Any intervening key can still cancel it.
+   the same ticket. The final read is decisive even if it beats the typical
+   interval between keys. Drain queued edits before delivery. No extra time is
+   reserved for the next key, so a letter arriving later can start a new word.
 5. After validating the client, source, marked range and ticket, the frontend may
    return `finish` once. The processor rechecks the menu, first candidate and exact
    spelling, sends the displayed text and clears the composition.

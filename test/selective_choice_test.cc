@@ -2,6 +2,9 @@
 // Copyright RIME Developers
 // Distributed under the BSD License
 //
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -886,6 +889,82 @@ TEST_F(ProcessChoiceScorerTest, PreviewBelongsToOneSuccessfulFrame) {
   scorer_->Preview(serial_, "e9878c", [] {});
   EXPECT_EQ(1, Ask());
 }
+
+#ifdef __APPLE__
+// Exercise the actual child descriptor and the main queue. The file barrier
+// keeps startup deterministic without guessing how quickly Python launches.
+TEST_F(ProcessChoiceScorerTest, DeliversOnlyLiveReaderCompletionsOnce) {
+  const string child = R"py(
+import os, struct, time
+from pathlib import Path
+def signal(n):
+    assert os.write(3, struct.pack("=Q", n)) == 8
+until = time.monotonic() + 5
+while not (Path.home() / "start").exists():
+    if time.monotonic() > until:
+        raise SystemExit(1)
+    time.sleep(.005)
+print("READY 4")
+signal(0)
+n, frame = input().split()
+assert frame == "cold"
+print(n, 0)
+assert input() == "F " + n + " e9878c"
+signal(int(n) + 1)
+signal(int(n))
+signal(int(n))
+assert input() == "R " + n
+signal(int(n))
+signal((1 << 63) | int(n))
+signal((1 << 63) | int(n))
+n, frame = input().split()
+assert frame == "late"
+assert input() == "F " + n + " e9878c"
+print(n, 1)
+signal(int(n) - 1)
+signal(int(n))
+n, frame = input().split()
+print(n, 2)
+)py";
+  scorer_ = std::make_shared<ProcessChoiceScorer>(
+      vector<string>{LLM_RERANK_PYTHON, "-IBSu", "-c", child},
+      directory_.string());
+  auto pump = [](auto done) {
+    const auto deadline = Clock::now() + 5s;
+    while (!done() && Clock::now() < deadline)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, .02, true);
+    return done();
+  };
+  std::shared_ptr<DeferredChoice> loading;
+  EXPECT_EQ(0, scorer_->Query("cold", 3, Clock::now() + 1s, &serial_,
+                              &loading));
+  ASSERT_TRUE(loading);
+  int previews = 0;
+  int refinements = 0;
+  scorer_->Preview(loading->serial, "e9878c", [&] { ++previews; });
+  std::ofstream(directory_ / "start") << "start";
+  ASSERT_TRUE(pump([&] { return previews > 0; }));
+  scorer_->Refine(loading->serial, [&] { ++refinements; });
+  ASSERT_TRUE(pump([&] { return refinements > 0; }));
+
+  // The child withholds a nonzero reply until after the frame has timed out.
+  // Wait for the dispatched callback to be consumed even though the scorer
+  // must not let that stale choice finish an already displayed candidate.
+  std::shared_ptr<DeferredChoice> late;
+  EXPECT_EQ(0, scorer_->Query("late", 3, Clock::now() + 100ms, &serial_,
+                              &late));
+  ASSERT_TRUE(late);
+  auto token = std::make_shared<int>(0);
+  std::weak_ptr<int> waiting = token;
+  scorer_->Preview(late->serial, "e9878c", [&, token] { ++previews; });
+  token.reset();
+  ASSERT_FALSE(waiting.expired());
+  ASSERT_TRUE(pump([&] { return waiting.expired(); }));
+  EXPECT_EQ(1, previews);
+  EXPECT_EQ(1, refinements);
+  EXPECT_EQ(2, Ask()) << "the late reply was consumed";
+}
+#endif
 
 TEST_F(ProcessChoiceScorerTest, PreparesOnlyWithASupportingChild) {
   Run("echo 'READY 4'\nread n f; echo \"$n 2\"\n"

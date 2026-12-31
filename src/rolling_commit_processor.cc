@@ -175,21 +175,21 @@ void RollingCommitProcessor::Reset() {
   offered_menu_.reset();
 }
 
-// The speller updates the composition after ProcessKeyEvent returns. Only that
-// exact update may offer the frontend a fresh ticket. An edit invalidates it
-// even if the user later returns to the same spelling.
+// Only the speller's expected append can carry stability across keys, even
+// with last-word completion off. An intervening edit may restore the exact
+// spelling before the next key, so looking at key-time snapshots is not enough.
 void RollingCommitProcessor::OnUpdate(Context* ctx) {
-  if (ctx->input().empty() || ctx->caret_pos() != ctx->input().size()) {
+  if (expected_input_.empty() || ctx->input() != expected_input_ ||
+      ctx->caret_pos() != ctx->input().size()) {
     Reset();
     return;
   }
+  expected_input_.clear();
   ticket_.clear();
   requested_text_.clear();
   read_ = Read::kPending;
   offered_menu_.reset();
-  string expected;
-  expected.swap(expected_input_);
-  if (expected != ctx->input() || ctx->composition().size() != 1)
+  if (!finish_word_ || ctx->composition().size() != 1)
     return;
   const auto& segment = ctx->composition().back();
   if (!segment.menu || segment.selected_index || segment.HasTag("paging"))
@@ -564,7 +564,7 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
   ticket_.clear();
   expected_input_.clear();
   const auto expect_letter = [&] {
-    if (finish_word_ && ctx->caret_pos() == ctx->input().size() &&
+    if (ctx->caret_pos() == ctx->input().size() &&
         !ctx->get_option("rolling_commit_off") &&
         !ctx->get_option("ascii_mode") && ctx->get_option("zh_hans") &&
         !ctx->get_option("dumb") && !ctx->get_option("_hide_candidate") &&
@@ -600,6 +600,8 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
       text += words[i].text;
     const size_t end = words[count - 1].end;
     Send(ctx, text);
+    // OnUpdate resets the previous snapshot. Carry only the remaining
+    // words below, just before the speller receives this key.
     ctx->set_input(input.substr(end));
     words.erase(words.begin(), words.begin() + count);
     for (auto& word : words)

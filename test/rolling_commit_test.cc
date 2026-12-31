@@ -128,13 +128,18 @@ class RollingCommitTest : public ::testing::Test {
     return processor_->ProcessKeyEvent(KeyEvent(keycode, modifier));
   }
 
+  // Model the actual letter that the speller appends on the next Show.
+  ProcessResult PressNext(const string& code, size_t length) {
+    return Press(length < code.size() ? code[length] : 'q');
+  }
+
   // Types "women jintian wan..." one letter at a time. Each key finds the
   // composition that the previous one left.
   void TypeOn(int keys, const string& head = "我们") {
     static const string kTail = "wanshang";
     for (int i = 1; i <= keys; ++i) {
       Show({{head, "women"}, {"今天", "jintian"}, {"晚", kTail.substr(0, i)}});
-      EXPECT_EQ(kNoop, Press('a'));
+      EXPECT_EQ(kNoop, PressNext(kTail, i));
       if (!committed_.empty())
         return;
     }
@@ -177,7 +182,7 @@ TEST_F(RollingCommitTest, StrongerHistoryAcceleratesButNeverVetoesTheFirst) {
   uses_["我们"] = {3, 1};
   for (int i = 2; i <= 3; ++i) {
     Show({{"我们", "women"}, {"今天", string("jintian").substr(0, i)}});
-    Press('q');
+    PressNext("jintian", i);
   }
   EXPECT_EQ((vector<string>{"我们"}), committed_);
 }
@@ -193,12 +198,12 @@ TEST_F(RollingCommitTest, FirstCandidateRequiresFullSpellingAndALookahead) {
   Make({});
   for (int i = 1; i <= 5; ++i) {
     Show({{"我们", "wm", false}, {"今天", string("jintian").substr(0, i)}});
-    Press('a');
+    PressNext("jintian", i);
   }
   uses_["我"] = {5, 0};
   for (int i = 1; i <= 3; ++i) {
     Show({{"我", "wo"}, {"今", string("jin").substr(0, i)}});
-    Press('a');
+    PressNext("jintian", i);
   }
   EXPECT_TRUE(committed_.empty());
   Show({{"我", "wo"}, {"今天", "jint"}});
@@ -207,7 +212,7 @@ TEST_F(RollingCommitTest, FirstCandidateRequiresFullSpellingAndALookahead) {
   uses_["想"] = {5, 0};
   for (int i = 1; i <= 2; ++i) {
     Show({{"我", "wo"}, {"想", "xiang"}, {"今天", string("jintian").substr(0, i)}});
-    Press('a');
+    PressNext("jintian", i);
   }
   EXPECT_EQ((vector<string>{"我想"}), committed_);
   EXPECT_EQ("ji", context()->input());
@@ -221,7 +226,7 @@ TEST_F(RollingCommitTest, KeepsACompletePairOnBothSidesByDefault) {
   committed_.clear();
   for (int i = 1; i <= 5; ++i) {
     Show({{"今天", "jintian"}, {"晚", string("wanshang").substr(0, i)}});
-    Press('a');
+    PressNext("wanshang", i);
   }
   EXPECT_TRUE(committed_.empty());
   Make({{"rolling_commit/min_characters", "1"}});
@@ -250,7 +255,7 @@ TEST_F(RollingCommitTest, SendsSeveralSettledWordsTogether) {
   for (int i = 1; i <= 3; ++i) {
     Show({{"我们", "women"}, {"今天", "jintian"},
           {"晚上", string("wanshang").substr(0, 5 + i)}});
-    Press('q');
+    PressNext("wanshang", 5 + i);
   }
   EXPECT_EQ((vector<string>{"我们今天"}), committed_);
   EXPECT_EQ("wanshang", context()->input());
@@ -261,7 +266,7 @@ TEST_F(RollingCommitTest, SendsWhatWasDisplayed) {
   for (int i = 1; i <= 3; ++i) {
     Show({{"我們", "women"}, {"今天", string("jintian").substr(0, 4 + i)}},
          "我们今天");
-    Press('q');
+    PressNext("jintian", 4 + i);
   }
   EXPECT_EQ((vector<string>{"我们"}), committed_);
 }
@@ -285,7 +290,7 @@ TEST_F(RollingCommitTest, ASingleCharacterNeedsALongerRecordAndMoreText) {
       pieces.insert(pieces.end(), rest.begin(), rest.end());
       pieces.back().code = pieces.back().code.substr(0, 3 + i);
       Show(pieces);
-      Press('q');
+      PressNext(rest.back().code, 3 + i);
       if (!committed_.empty())
         return;
     }
@@ -302,7 +307,7 @@ TEST_F(RollingCommitTest, ASingleCharacterNeedsALongerRecordAndMoreText) {
 TEST_F(RollingCommitTest, WaitsForTextAhead) {
   for (int i = 0; i < 6; ++i) {
     Show({{"我们", "women"}, {"今", string("jintian").substr(0, 1 + i)}});
-    Press('q');
+    PressNext("jintian", 1 + i);
   }
   EXPECT_TRUE(committed_.empty());
 }
@@ -350,7 +355,7 @@ TEST_F(RollingCommitTest, LeavesATouchedCompositionAlone) {
       context()->composition().back().selected_index = 1;
     else
       context()->set_caret_pos(5);
-    Press('q');
+    PressNext("wanshang", i);
   }
   EXPECT_TRUE(committed_.empty());
 }
@@ -359,7 +364,7 @@ TEST_F(RollingCommitTest, NeverCutsAnAbbreviatedWord) {
   for (int i = 1; i <= 6; ++i) {
     Show({{"我们", "wm", false}, {"今天", "jintian"},
           {"晚", string("wanshang").substr(0, i)}});
-    Press('q');
+    PressNext("wanshang", i);
   }
   EXPECT_TRUE(committed_.empty());
   EXPECT_TRUE(codes_.empty());
@@ -379,7 +384,7 @@ TEST_F(RollingCommitTest, WaitsForAnUnfamiliarSuffixToFillIn) {
   for (int i = 2; i <= 7; ++i) {
     Show({{"我们", "women"}, {"今天", string("jintian").substr(0, i), i == 7}});
     EXPECT_TRUE(committed_.empty());
-    EXPECT_EQ(kNoop, Press('q'));
+    EXPECT_EQ(kNoop, PressNext("jintian", i));
   }
   EXPECT_EQ((vector<string>{"我们"}), committed_);
   EXPECT_EQ("jintian", context()->input());
@@ -389,7 +394,7 @@ TEST_F(RollingCommitTest, FamiliarSuffixCanStayAbbreviatedButCannotGo) {
   for (int i = 1; i <= 3; ++i) {
     Show({{"我们", "women"}, {"今天", "jt", false, 3},
           {"晚上", string("wanshang").substr(0, i)}});
-    Press('q');
+    PressNext("wanshang", i);
   }
   EXPECT_EQ((vector<string>{"我们"}), committed_);
   EXPECT_EQ("jtwan", context()->input());
@@ -399,7 +404,7 @@ TEST_F(RollingCommitTest, DoesNotSplitARepeatedWord) {
   for (int i = 1; i <= 6; ++i) {
     Show({{"我们", "women"}, {"我们", "women"},
           {"晚", string("wanshang").substr(0, i)}});
-    Press('q');
+    PressNext("wanshang", i);
   }
   EXPECT_TRUE(committed_.empty());
 }
@@ -457,6 +462,38 @@ TEST_F(RollingCommitTest, ResetsAcrossChangesBetweenKeyEvents) {
   }
 }
 
+TEST_F(RollingCommitTest, UnscheduledEditsResetStabilityInBothModes) {
+  for (bool history : {false, true}) {
+    for (bool finish : {false, true}) {
+      for (bool restore : {false, true}) {
+        SCOPED_TRACE(testing::Message() << history << finish << restore);
+        Make({{"rolling_commit/require_history", history ? "true" : "false"},
+              {"rolling_commit/finish_word", finish ? "true" : "false"}});
+        TypeOn(history ? 2 : 1);
+        if (restore)
+          context()->set_input("other");
+        // An unexpected final letter must reset the count too.
+        const string tail = history ? (restore ? "wan" : "wai")
+                                    : (restore ? "wa" : "wo");
+        Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", tail}});
+        Press('s');
+        EXPECT_TRUE(committed_.empty());
+      }
+    }
+  }
+}
+
+TEST_F(RollingCommitTest, KeepsSuffixStabilityAcrossItsOwnCut) {
+  Make({});
+  TypeOn(2);
+  ASSERT_EQ((vector<string>{"我们"}), committed_);
+  ASSERT_EQ("jintianwa", context()->input());
+  Show({{"今天", "jintian"}, {"晚上", "wan"}});
+  Press('s');
+  EXPECT_EQ((vector<string>{"我们", "今天"}), committed_);
+  EXPECT_EQ("wan", context()->input());
+}
+
 TEST_F(RollingCommitTest, HonorsUserDictionaryExclusions) {
   Make({{"translator/disable_user_dict_for_patterns/@0", "^women.*$"}});
   TypeOn(6);
@@ -489,14 +526,14 @@ TEST_F(RollingCommitTest, RejectsInvalidBoundariesAndUnsendableText) {
   for (int i = 1; i <= 5; ++i) {
     const auto tail = string("wanshang").substr(0, i);
     Show({{"我们", ""}, {"今天", "womenjintian"}, {"晚", tail}});
-    Press('q');
+    PressNext("wanshang", i);
   }
   for (const auto& text : {string("我\0今天晚", sizeof("我\0今天晚") - 1),
                            string("我\xff今天晚")}) {
     for (int i = 1; i <= 5; ++i) {
       Show({{"我们", "women"}, {"今天", "jintian"},
             {"晚", string("wanshang").substr(0, i)}}, text);
-      Press('q');
+      PressNext("wanshang", i);
     }
   }
   EXPECT_TRUE(codes_.empty());
