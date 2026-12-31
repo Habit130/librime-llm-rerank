@@ -891,6 +891,66 @@ TEST_F(ProcessChoiceScorerTest, PreviewBelongsToOneSuccessfulFrame) {
 }
 
 #ifdef __APPLE__
+template <typename Done>
+bool PumpMainQueue(Done done) {
+  const auto deadline = Clock::now() + 5s;
+  while (!done() && Clock::now() < deadline)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, .02, true);
+  return done();
+}
+
+TEST_F(ProcessChoiceScorerTest, BusyReaderResumesOnlyTheLastLiveWord) {
+  const string child = R"py(
+import os, struct
+def signal(n):
+    assert os.write(3, struct.pack("=Q", n)) == 8
+print("READY 4")
+n, frame = input().split()
+print(n, 2)
+n, frame = input().split()
+assert frame == "slow"
+# Hold this reply until two newer projections have tried to use the socket.
+assert input() == "B"
+assert input() == "B"
+print(n, 1)
+signal(0)
+signal(0)
+n, frame = input().split()
+assert frame == "latest"
+print(n, 0)
+assert input() == "F " + n + " e9878c"
+signal(int(n))
+n, frame = input().split()
+print(n, 3)
+)py";
+  scorer_ = std::make_shared<ProcessChoiceScorer>(
+      vector<string>{LLM_RERANK_PYTHON, "-IBSu", "-c", child},
+      directory_.string());
+  ASSERT_EQ(2, Ask());
+  serial_ = 0;
+  EXPECT_EQ(0, scorer_->Query("slow", 3, Clock::now() + 100ms, &serial_));
+  ASSERT_EQ(0u, serial_);
+  std::shared_ptr<DeferredChoice> skipped;
+  std::shared_ptr<DeferredChoice> latest;
+  int old_count = 0;
+  int count = 0;
+  EXPECT_EQ(0, scorer_->Query("skipped", 3, Clock::now() + 500ms,
+                              &serial_, &skipped));
+  ASSERT_TRUE(skipped);
+  scorer_->Preview(skipped->serial, "e9878c", [&] { ++old_count; });
+  EXPECT_EQ(0, scorer_->Query("latest", 3, Clock::now() + 500ms,
+                              &serial_, &latest));
+  ASSERT_TRUE(latest);
+  scorer_->Preview(latest->serial, "e9878c", [&] { ++count; });
+  scorer_->Preview(latest->serial, "e58a9b", [&] { ++old_count; });
+  ASSERT_TRUE(PumpMainQueue([&] { return count > 0; }));
+  EXPECT_EQ(1, count);
+  EXPECT_EQ(0, old_count);
+  EXPECT_TRUE(latest->frame.empty());
+  EXPECT_TRUE(latest->hex_word.empty());
+  EXPECT_EQ(3, Ask());
+}
+
 // Exercise the actual child descriptor and the main queue. The file barrier
 // keeps startup deterministic without guessing how quickly Python launches.
 TEST_F(ProcessChoiceScorerTest, DeliversOnlyLiveReaderCompletionsOnce) {
@@ -929,12 +989,6 @@ print(n, 2)
   scorer_ = std::make_shared<ProcessChoiceScorer>(
       vector<string>{LLM_RERANK_PYTHON, "-IBSu", "-c", child},
       directory_.string());
-  auto pump = [](auto done) {
-    const auto deadline = Clock::now() + 5s;
-    while (!done() && Clock::now() < deadline)
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, .02, true);
-    return done();
-  };
   std::shared_ptr<DeferredChoice> loading;
   EXPECT_EQ(0, scorer_->Query("cold", 3, Clock::now() + 1s, &serial_,
                               &loading));
@@ -943,9 +997,9 @@ print(n, 2)
   int refinements = 0;
   scorer_->Preview(loading->serial, "e9878c", [&] { ++previews; });
   std::ofstream(directory_ / "start") << "start";
-  ASSERT_TRUE(pump([&] { return previews > 0; }));
+  ASSERT_TRUE(PumpMainQueue([&] { return previews > 0; }));
   scorer_->Refine(loading->serial, [&] { ++refinements; });
-  ASSERT_TRUE(pump([&] { return refinements > 0; }));
+  ASSERT_TRUE(PumpMainQueue([&] { return refinements > 0; }));
 
   // The child withholds a nonzero reply until after the frame has timed out.
   // Wait for the dispatched callback to be consumed even though the scorer
@@ -959,7 +1013,7 @@ print(n, 2)
   scorer_->Preview(late->serial, "e9878c", [&, token] { ++previews; });
   token.reset();
   ASSERT_FALSE(waiting.expired());
-  ASSERT_TRUE(pump([&] { return waiting.expired(); }));
+  ASSERT_TRUE(PumpMainQueue([&] { return waiting.expired(); }));
   EXPECT_EQ(1, previews);
   EXPECT_EQ(1, refinements);
   EXPECT_EQ(2, Ask()) << "the late reply was consumed";

@@ -169,6 +169,14 @@ class ServiceTest(unittest.TestCase):
                 self.service.prefix(f"P 1 {encode(word)}".encode())
         self.assertIsNone(self.service._prefix)
 
+    def test_busy_wake_follows_reply_and_never_reports_a_word(self):
+        with mock.patch.object(os, "write", return_value=8) as write:
+            scorer.serve(self.service, [request(1, context="", words=()), b"B\n"])
+            self.assertEqual(write.call_args_list, [
+                mock.call(1, b"1 0\n"), mock.call(3, bytes(8))])
+            self.assertEqual(1, self.service.serial)
+            self.assertIsNone(self.service._preview)
+
     def test_reader_notifies_only_the_inherited_pipe_and_drops_a_busy_notice(self):
         with mock.patch.object(os, "write", return_value=8) as write:
             scorer.notify_ready(0)

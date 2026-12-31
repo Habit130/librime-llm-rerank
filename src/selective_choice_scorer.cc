@@ -108,7 +108,7 @@ struct ProcessChoiceScorer::CompletionChannel {
     {
       std::lock_guard<std::mutex> lock(mutex);
       if (!serial)
-        notify.swap(started);
+        notify = wake;
       else if (serial == expected)
         notify.swap(callback);
     }
@@ -119,7 +119,7 @@ struct ProcessChoiceScorer::CompletionChannel {
   dispatch_source_t source = nullptr;
   std::mutex mutex;
   uint64_t expected = 0;
-  function<void()> started;
+  function<void()> wake;
   function<void()> callback;
 };
 
@@ -324,30 +324,36 @@ void ProcessChoiceScorer::Preview(uint64_t serial,
   if (!lock || !serial || serial != serial_ || (ready_ && !can_prepare_) ||
       !channel_ || !ready || hex_word.empty() || hex_word.size() > kMaxFrame)
     return;
+  const bool queued = !ready_ || (pending_ && pending_ != serial);
   {
     std::lock_guard<std::mutex> guard(channel_->mutex);
     if ((channel_->expected & ~kRefined) == serial)
       return;
+    if (queued) {
+      auto live = deferred_.lock();
+      if (!live || live->serial != serial || live->frame.empty())
+        return;
+      live->hex_word = hex_word;
+    }
     auto weak = weak_from_this();
     channel_->expected = serial;
     channel_->callback = [weak, serial, ready = std::move(ready)] {
       if (auto scorer = weak.lock(); scorer && scorer->AcceptPreview(serial))
         ready();
     };
-    if (!ready_) {
-      auto live = deferred_.lock();
-      if (!live || live->serial != serial)
-        return;
-      live->hex_word = hex_word;
-      channel_->started = [weak, serial] {
+    if (queued) {
+      channel_->wake = [weak, serial] {
         if (auto scorer = weak.lock())
           scorer->ResumePreview(serial);
       };
     }
   }
-  if (!ready_) {
-    // A client call can pump the main queue between Query and Preview.
-    // Check for a handshake that was already signalled before we armed.
+  if (queued) {
+    // If the previous query still owns the socket, ask the reader to wake
+    // us after it has written that reply. A wake cannot complete a word.
+    if (ready_)
+      WriteHint("B\n");
+    // A handshake or reply can also be waiting before we arm the callback.
     lock.unlock();
     ResumePreview(serial);
     return;
@@ -376,14 +382,16 @@ void ProcessChoiceScorer::Refine(uint64_t serial, function<void()> ready) {
 
 void ProcessChoiceScorer::ResumePreview(uint64_t serial) {
   std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-  if (!lock || serial != serial_ || ready_ || Clock::now() - launched_ > 30s)
+  if (!lock || serial != serial_ ||
+      (ready_ ? (!pending_ || pending_ == serial || Clock::now() - sent_ > 1s)
+              : Clock::now() - launched_ > 30s))
     return;
   auto live = deferred_.lock();
   if (!live || live->serial != serial || live->frame.empty() ||
       ReadReply(0) < 0 || !can_prepare_)
     return;
-  // Only a verified handshake can release a query. The child processes F
-  // after the query, so neither startup nor a late reply blocks the UI.
+  // ReadReply consumed a verified handshake or discarded the previous
+  // answer. Only now can we send the latest frame, followed by its F.
   if (SendFrame(live->frame, live->word_count))
     WriteHint("F " + std::to_string(serial) + " " + live->hex_word + "\n");
   live->frame.clear();
@@ -427,7 +435,7 @@ int ProcessChoiceScorer::Query(const string& frame,
   deferred_.reset();
   if (channel_) {
     std::lock_guard<std::mutex> guard(channel_->mutex);
-    channel_->started = {};
+    channel_->wake = {};
     channel_->callback = {};
   }
   if (fd_ < 0 || Clock::now() >= deadline || frame.size() > kMaxFrame)
@@ -435,20 +443,26 @@ int ProcessChoiceScorer::Query(const string& frame,
   if (serial_ >= kRefined - 1)
     return 0;
   ++serial_;
-  if (!ready_ && ReadReply(0) < 0) {
-    if (Clock::now() - launched_ > 30s) {
-      Retire();
-    } else if (channel_ && deferred) {
+  const auto defer = [&] {
+    if (channel_ && deferred) {
       *deferred = std::make_shared<DeferredChoice>(
           DeferredChoice{serial_, frame, word_count, {}});
       deferred_ = *deferred;
     }
+  };
+  if (!ready_ && ReadReply(0) < 0) {
+    if (Clock::now() - launched_ > 30s)
+      Retire();
+    else
+      defer();
     return 0;
   }
   // Discard the late answer to an earlier frame before asking again.
   if (pending_ && ReadReply(0) < 0) {
     if (Clock::now() - sent_ > 1s)
       Retire();
+    else if (can_prepare_)
+      defer();
     return 0;
   }
   if (Clock::now() >= deadline || !SendFrame(frame, word_count))
@@ -458,7 +472,7 @@ int ProcessChoiceScorer::Query(const string& frame,
                         .count();
   const int choice = ReadReply(static_cast<int>(std::max<int64_t>(0, left)));
   if (choice < 0 || Clock::now() >= deadline) {
-    if (pending_ == serial_ && can_prepare_ && channel_ && deferred)
+    if ((pending_ == serial_ || choice == 0) && can_prepare_ && channel_ && deferred)
       *deferred = std::make_shared<DeferredChoice>(DeferredChoice{serial_, {}, 0, {}});
     return 0;
   }

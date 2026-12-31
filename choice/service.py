@@ -386,7 +386,16 @@ def main():
     service = Service(load_profile(root / "profile.json"), foreground, background)
     os.write(1, PROTOCOL)
     notify_ready(0)  # Startup edge only. A word always needs its own read.
-    for row in requests(0):
+    serve(service, requests(0))
+
+
+def serve(service, rows):
+    for row in rows:
+        if row == b"B\n":
+            # A newer frame wants the socket. Only wake the main queue
+            # after the previous ranking reply has been written.
+            notify_ready(0)
+            continue
         if row.startswith(b"W "):
             service.prepare(row)
             continue

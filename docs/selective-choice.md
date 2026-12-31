@@ -54,6 +54,7 @@ the existing private socket, without a synchronous reply.
 | `W <session> <hex_context>` | After a short commit, adopt an exact match or read the actual preceding text. |
 | `P <serial> <hex_prefix>` | While composing a sentence, prepare for a possible cut of up to four characters. |
 | `F <serial> <hex_word>` | Read the displayed candidate, then the closest rival if available. The first read alone can signal readiness. |
+| `B` | When a preceding query still owns the socket, wake the latest unsent frame after the old reply. |
 | `R <serial>` | After an early completion, also prepare the displayed word followed by a Chinese comma or full stop. |
 
 A complete first word must pass the usual spelling checks. A page with exact word
@@ -70,7 +71,10 @@ result can satisfy the original job.
 None of the hints reports a choice or changes a displayed order.
 
 An inherited nonblocking pipe on descriptor 3 carries one native 64-bit unsigned
-integer per notice. Zero signals startup. A positive serial identifies a completed F.
+integer per notice. Zero signals startup or a B wake. A wake lets the filter
+check for the handshake or discard the preceding reply. Only the latest live
+composition owns an unsent frame and it still needs its own read. A positive
+serial identifies a completed F.
 The high bit marks an R for that serial. Only the current frame can receive either
 notice, at most once each. A missing notice never commits text. The reader can finish
 a pending query after its ranking deadline, but a late promotion cannot change the

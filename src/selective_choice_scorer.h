@@ -60,9 +60,10 @@ class SelectiveChoiceScorer {
 // A request is "<serial> <frame>\n" and a reply is "<serial> <digit>\n". The
 // child announces "READY 3\n" (queries only) or "READY 4\n" (also accepts
 // "W <session> <hex_context>\n", "P <serial> <hex_prefix>\n",
-// "F <serial> <hex_word>\n" and "R <serial>\n"). Hints get no reply
+// "F <serial> <hex_word>\n", "R <serial>\n" and "B\n"). Hints get no reply
 // on this socket. On fd 3, F returns its positive serial and R sets the
-// high bit as well. Zero wakes the latest unsent request after startup.
+// high bit as well. Zero wakes the latest unsent request after startup
+// or after B signals that the preceding reply is available.
 class ProcessChoiceScorer : public SelectiveChoiceScorer,
                             public std::enable_shared_from_this<ProcessChoiceScorer> {
  public:
