@@ -22,9 +22,32 @@
 #include <rime/schema.h>
 #include <rime/ticket.h>
 
+#include "input_archive_session.h"
+
 namespace rime {
 
 namespace {
+
+// The reranker reads the archive socket under its own namespace, which a schema
+// can rename with `llm_rerank@name`.
+bool ArchivesInput(Config* config) {
+  if (!ReadInputArchiveSocket(config).empty())
+    return true;
+  const string prefix = "llm_rerank@";
+  const auto filters = config->GetList("engine/filters");
+  for (size_t i = 0; filters && i < filters->size(); ++i) {
+    const auto filter = filters->GetValueAt(i);
+    if (!filter || filter->str().compare(0, prefix.size(), prefix) != 0)
+      continue;
+    string socket;
+    if (config->GetString(
+            filter->str().substr(prefix.size()) + "/input_archive/socket",
+            &socket) &&
+        !socket.empty())
+      return true;
+  }
+  return false;
+}
 
 // One other choice in twenty is enough to leave a word to the user.
 constexpr int kDominance = 20;
@@ -72,8 +95,7 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
     return;
   config->GetBool(name_space_ + "/enabled", &enabled_);
   // The input archive follows commits through the context, which these skip.
-  string archive;
-  if (config->GetString("input_archive/socket", &archive) && !archive.empty())
+  if (ArchivesInput(config))
     enabled_ = false;
   if (!enabled_)
     return;

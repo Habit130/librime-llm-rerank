@@ -25,9 +25,12 @@ A word is sent when all of these hold:
 | --- | --- |
 | The word and everything before it stayed the same for `stable_keys` keys | 3 |
 | At least `characters_ahead` characters follow it, twice as many after a single character | 2 |
-| The user dictionary has the word for exactly this code at least `min_uses` times | 3 |
+| The user dictionary has the word for this code at least `min_uses` times | 3 |
 | For a single character, at least `min_single_uses` times | 50 |
 | Other words for this code have at most one use for every twenty of this one | fixed |
+
+"This code" covers every spelling that the schema accepts, so a record for `women` also counts when
+the user types `wm`. Competing words are matched just as broadly.
 
 Stability alone isn't enough: a wrong homophone is often just as stable as the right one. The user's
 own record is what separates them. It also means that a new user dictionary sends nothing at first.
@@ -40,7 +43,8 @@ own record is what separates them. It also means that a new user dictionary send
   dictionary doesn't count it and the recorder stores no choice, so a wrong word can't reinforce
   itself. The remaining words still learn when the user confirms them.
 - **It doesn't run with the input archive.** The archive follows commit notifications and would miss
-  this text, so `input_archive/socket` turns the processor off.
+  this text, so `llm_rerank/input_archive/socket` turns the processor off. The same holds under the
+  name that a schema gives the filter with `llm_rerank@name`.
 
 It reads the user dictionary that the engine already keeps. It stores, logs and sends nothing else.
 `selective_choice` receives the text as context for the words after it, through the session property

@@ -286,8 +286,17 @@ TEST_F(RollingCommitTest, IsOffUnlessEnabledForThisSchema) {
   EXPECT_TRUE(committed_.empty());
   Make({}, "other_schema");
   EXPECT_FALSE(processor_->active());
-  Make({{"input_archive/socket", "/tmp/archive"}});
+}
+
+TEST_F(RollingCommitTest, IsOffWhereverTheArchiveIsConfigured) {
+  Make({{"llm_rerank/input_archive/socket", "/tmp/archive"}});
   EXPECT_FALSE(processor_->active()) << "the archive would miss these commits";
+  Make({{"engine/filters/@0", "uniquifier"},
+        {"engine/filters/@1", "llm_rerank@renamed"},
+        {"renamed/input_archive/socket", "/tmp/archive"}});
+  EXPECT_FALSE(processor_->active()) << "the filter can be renamed";
+  Make({{"engine/filters/@0", "llm_rerank@renamed"}});
+  EXPECT_TRUE(processor_->active()) << "no archive, no reason to stop";
 }
 
 TEST_F(RollingCommitTest, ReadsItsThresholds) {
