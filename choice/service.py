@@ -164,6 +164,10 @@ class Service:
         self._prepared = self._preview = self._prefix = self._reader_id = None
         self._frame = self._clauses = None
 
+    def _expired(self, now):
+        # The filter drops the context at the exact idle boundary.
+        return now - self._seen >= SESSION_PAUSE
+
     def prefix(self, row):
         """Read through the first word even while the rest is incomplete."""
         marker, serial, word = row.decode("ascii").split()
@@ -172,7 +176,7 @@ class Service:
         if marker != "P" or serial <= 0 or not valid_word(word) or len(word) > 4:
             raise ValueError("Invalid leading word")
         if (serial != self.serial or self._prepared
-                or time.monotonic() - self._seen > SESSION_PAUSE):
+                or self._expired(time.monotonic())):
             return
         context = (self._context + word)[-64:]
         if self._prefix is None or self._prefix[0] != context:
@@ -187,7 +191,7 @@ class Service:
         if marker != "F" or serial <= 0 or not valid_word(word):
             raise ValueError("Invalid preview")
         if (serial != self.serial or self._prepared or self._preview
-                or time.monotonic() - self._seen > SESSION_PAUSE):
+                or self._expired(time.monotonic())):
             return
         if self._frame:
             if word not in self._frame.query.leading_words():
@@ -218,7 +222,7 @@ class Service:
         if marker != "R" or not 0 < serial < REFINED:
             raise ValueError("Invalid refinement")
         if (serial != self.serial or self._prepared or not self._preview
-                or self._clauses or time.monotonic() - self._seen > SESSION_PAUSE):
+                or self._clauses or self._expired(time.monotonic())):
             return
         _, branches = self._preview
         base = next(iter(branches))
@@ -236,7 +240,7 @@ class Service:
         if (marker != "W" or session <= 0 or not 0 < len(context) <= 64
                 or any(ch < " " or ch == "\x7f" for ch in context)):
             raise ValueError("Invalid preparation")
-        if session != self._session or time.monotonic() - self._seen > SESSION_PAUSE:
+        if session != self._session or self._expired(time.monotonic()):
             return
         # The next real frame still owns the attempt, serial and feedback.
         preview, self._preview = self._preview, None
@@ -285,7 +289,7 @@ class Service:
         now = time.monotonic()
         self._frame = None
         clauses, self._clauses = self._clauses, None
-        if session != self._session or now - self._seen > SESSION_PAUSE:
+        if session != self._session or self._expired(now):
             self._prepared = clauses = None
             self._history.clear()
             self._session, self._attempt, self._last = session, 0, None

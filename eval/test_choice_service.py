@@ -422,6 +422,27 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(["里", "公园", "去", "去过", "去过", "今天", "今天"],
                          self.background.contexts)
 
+    def test_all_speculative_work_expires_at_the_same_boundary_as_the_filter(self):
+        with mock.patch.object(scorer, "time") as clock:
+            clock.monotonic.return_value = 100.
+            self.service.step(request(1, context=""))
+            clock.monotonic.return_value = 100. + scorer.SESSION_PAUSE
+            self.service.prefix(f"P 1 {encode('公园')}".encode())
+            self.assertIsNone(self.service._prefix)
+            self.preview(1, "公园", lambda serial: None)
+            self.assertIsNone(self.service._preview)
+            self.prepare("公园")
+            self.assertIsNone(self.service._prepared)
+
+            self.service.step(request(2, attempt=2, context=""))
+            self.preview(2, "公园", lambda serial: None)
+            self.assertIsNotNone(self.service._preview)
+            clock.monotonic.return_value += scorer.SESSION_PAUSE
+            self.refine(2, lambda serial: None)
+            self.assertIsNone(self.service._clauses)
+            self.service.step(request(3, attempt=3, previous=2, rank=1, context="公园"))
+            self.assertEqual((), self.service._history._choices.choices("gongyuan"))
+
     def test_preparation_cannot_create_or_extend_a_session(self):
         self.prepare("去")
         self.assertIsNone(self.service._prepared)
