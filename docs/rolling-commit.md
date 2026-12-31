@@ -7,7 +7,8 @@ It is off by default, and installing the plugin doesn't enable it.
 ## Behavior
 
 Typing `womenmingtian` without a space shows a sentence as before. Once 我们 has stopped changing and
-enough text follows it, the next letter sends 我们 and leaves the rest composing. Space, digits, punctuation and Escape work as before on what is left.
+enough text follows it, the next letter sends 我们 and leaves the rest composing. Space, digits,
+punctuation and Escape work as before on what is left.
 
 - It acts only on a lowercase letter without modifiers. Any other key means the user is deciding,
   and the count of stable keys starts over.
@@ -43,7 +44,9 @@ own record is what separates them. It also means that a new user dictionary send
   the pinyin that is still composing. The user corrects a wrong word like any other text.
 - **It teaches nothing.** The text goes to the client without a commit notification. The user
   dictionary doesn't count it and the recorder stores no choice, so a wrong word can't reinforce
-  itself. The remaining words still learn when the user confirms them.
+  itself. The remaining words still learn when the user confirms them. The cost is that a word that
+  is mostly sent this way gets no fresh use, so its weight fades as other words are used. No replay
+  has measured that over months.
 - **It doesn't run with the input archive.** The archive follows commit notifications and would miss
   this text, so `llm_rerank/input_archive/socket` turns the processor off. The same holds under the
   name that a schema gives the filter with `llm_rerank@name`.

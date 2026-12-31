@@ -98,6 +98,26 @@ class ServiceTest(unittest.TestCase):
                                       context=context, previous=previous, rank=rank))
         self.assertEqual((), history.choices("li"))
 
+    def test_learns_a_choice_with_more_text_after_it(self):
+        history = self.service._history._choices
+        self.service.step(request(1))
+        self.settle()
+        self.service.step(request(2, attempt=2, code="li", words=("里", "力"),
+                                  context="去公园，ok ", previous=1, rank=1))
+        self.assertEqual(("公园",), history.choices("gongyuan"))
+        self.settle()
+        self.assertEqual(["去", "去公园，ok "], self.background.contexts)
+
+    def test_continues_only_from_the_whole_word(self):
+        long = "，".join("天地玄黄宇宙洪荒" * 4)[-64:]
+        for preceding, chosen, context, expected in (
+                ("", "公园", "公园", True), ("去", "公园", "去公园。", True),
+                (long, "公园", (long + "公园")[-64:], True),
+                (long, "公园", (long + "公园，好")[-64:], True),
+                ("去", "公园", "去公", False), ("去", "公园", "", False),
+                ("去", "公园", "来公园", False), (long, "公园", long, False)):
+            self.assertIs(scorer._continues(context, preceding, chosen), expected)
+
     def test_undo_marks_the_word_and_teaches_nothing(self):
         self.service.step(request(1, code="li", words=("里", "力")))
         self.service.step(request(2, attempt=2, code="li", words=("里", "力"),
@@ -125,7 +145,8 @@ class ServiceTest(unittest.TestCase):
         for row in (request(5), request(6, context="other"), request(6, code="GONG"),
                     request(6, context="去过"), request(6, attempt=0),
                     request(6, words=("公元",) * 6), request(6, words=("abc",)),
-                    request(6, undo=2), b"6 1\n"):
+                    request(6, undo=2), request(6, attempt=2, context="去\n"),
+                    request(6, attempt=2, context="去" * 65), b"6 1\n"):
             with self.assertRaises(Exception, msg=row):
                 self.service.step(row)
 

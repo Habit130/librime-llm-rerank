@@ -42,7 +42,7 @@ namespace {
 constexpr size_t kPageWords = 5;
 constexpr size_t kMaxCode = 32;
 constexpr size_t kHanBytes = 3;
-constexpr size_t kMaxHistory = 64 * kHanBytes;
+constexpr size_t kMaxHistory = 64;  // Characters.
 constexpr size_t kMaxWord = 8 * kHanBytes;
 constexpr size_t kMinWindow = 32;
 constexpr size_t kMaxWindow = 256;
@@ -58,9 +58,9 @@ bool IsWordType(const string& type) {
          type == "user_table";
 }
 
-// U+3400 to U+9FFF only, three UTF-8 bytes each, at most 64 characters.
+// U+3400 to U+9FFF only, three UTF-8 bytes each.
 bool IsHan(const string& text) {
-  if (text.empty() || text.size() % kHanBytes || text.size() > kMaxHistory)
+  if (text.empty() || text.size() % kHanBytes)
     return false;
   for (size_t i = 0; i < text.size(); i += kHanBytes) {
     const unsigned a = static_cast<unsigned char>(text[i]);
@@ -85,10 +85,18 @@ string Hex(const string& text) {
   return out;
 }
 
-bool IsEligible(Context* ctx) {
+bool IsControl(unsigned char c) {
+  return c < 0x20 || c == 0x7f;
+}
+
+// Whether this filter may follow the session at all.
+bool IsWriting(Context* ctx) {
   return ctx && ctx->get_option("zh_hans") && !ctx->get_option("ascii_mode") &&
-         !ctx->get_option("dumb") && !ctx->get_option("selective_choice_off") &&
-         ctx->composition().size() == 1 &&
+         !ctx->get_option("dumb") && !ctx->get_option("selective_choice_off");
+}
+
+bool IsEligible(Context* ctx) {
+  return IsWriting(ctx) && ctx->composition().size() == 1 &&
          ctx->caret_pos() == ctx->input().size() && !ctx->input().empty() &&
          ctx->input().size() <= kMaxCode &&
          ctx->input().find_first_not_of("abcdefghijklmnopqrstuvwxyz") ==
@@ -99,7 +107,7 @@ bool IsEligible(Context* ctx) {
 
 // The session text and the open composition. Lives in memory only, and is
 // forgotten when the client application changes, after an idle pause, and on
-// any commit or key that this filter doesn't fully understand.
+// any key that may have moved the caret.
 struct SelectiveChoiceState {
   // What happened to the last scored frame, reported once with the next one.
   struct Feedback {
@@ -115,6 +123,7 @@ struct SelectiveChoiceState {
   string history;
   string history_before_commit;
   size_t committed_size = 0;
+  size_t new_lines = 0;  // Since the last text.
   string code;
   vector<string> words;  // In the engine's order.
   Feedback feedback;
@@ -132,17 +141,28 @@ struct SelectiveChoiceState {
     blocked = false;
   }
 
+  // The user is editing or selecting parts. Until this composition ends, it
+  // can't reuse an earlier suggestion or get a new one.
+  void Block() {
+    EndAttempt();
+    attempt = ++next_id;
+    blocked = true;
+  }
+
   void Reset() {
     EndAttempt();
     feedback = {};
     history.clear();
     history_before_commit.clear();
     committed_size = 0;
+    new_lines = 0;
     session = ++next_id;
     committed = {};
   }
 
-  void BeginFrame(Context* ctx) {
+  // Every event passes here first, so nothing is added to text that should be
+  // forgotten. Returns whether the session may be followed.
+  bool Touch(Context* ctx) {
     const string app = ctx->get_property("client_app");
     const auto now = Clock::now();
     if (app != client || now - touched > kIdle) {
@@ -150,6 +170,13 @@ struct SelectiveChoiceState {
       client = app;
     }
     touched = now;
+    if (IsWriting(ctx))
+      return true;
+    Reset();
+    return false;
+  }
+
+  void BeginFrame(Context* ctx) {
     const string& input = ctx->input();
     // An edited or revisited composition can't reuse an earlier suggestion.
     if (attempt && (input.size() <= code.size() ||
@@ -164,18 +191,20 @@ struct SelectiveChoiceState {
   }
 
   void OnCommit(Context* ctx) {
-    if (ctx->get_property("client_app") != client || !IsEligible(ctx)) {
-      Reset();
+    if (!Touch(ctx))
+      return;
+    const string text = ctx->GetCommitText();
+    if (!IsEligible(ctx)) {
+      AppendOther(text);
       return;
     }
-    const string text = ctx->GetCommitText();
     const auto& segment = ctx->composition().back();
     const auto selected = segment.GetSelectedCandidate();
     if (!IsHan(text) || !selected || selected->start() != 0 ||
         selected->end() != ctx->input().size() || selected->text() != text ||
         ctx->commit_history().empty() ||
         ctx->commit_history().back().text != text) {
-      Reset();
+      AppendOther(text);
       return;
     }
     const auto word = std::find(words.begin(), words.end(), text);
@@ -190,42 +219,81 @@ struct SelectiveChoiceState {
     history_before_commit = history;
     committed_size = text.size();
     AppendHistory(text);
-    committed = touched = Clock::now();
+    committed = touched;
     EndAttempt();
   }
 
   // rolling_commit sent leading words to the client by itself. They are context
   // for what follows, and say nothing about this filter's order.
   void OnRollingCommit(Context* ctx, const string& text) {
-    if (ctx->get_property("client_app") != client || !IsHan(text)) {
-      Reset();
+    if (!Touch(ctx))
       return;
-    }
     feedback = {};
+    AppendOther(text);
+  }
+
+  // Punctuation, letters and anything else that isn't a choice among words.
+  // Feedback about the word before it stays valid.
+  void AppendOther(const string& text) {
+    EndAttempt();
     history_before_commit.clear();
     committed_size = 0;
     AppendHistory(text);
-    touched = Clock::now();
-    EndAttempt();
   }
 
   void AppendHistory(const string& text) {
-    history += text;
-    if (history.size() > kMaxHistory)
-      history.erase(0, history.size() - kMaxHistory);
+    new_lines = 0;
+    const auto suffix = LastUnicodeCharacters(history + text, kMaxHistory);
+    // The scorer takes no control characters and no invalid text.
+    if (!suffix || std::any_of(suffix->begin(), suffix->end(), IsControl))
+      Reset();
+    else
+      history = *suffix;
   }
 
   void OnUnhandledKey(Context* ctx, const KeyEvent& key) {
-    if (key.release())
+    // A modifier alone, as on the way to a question mark, changes no text.
+    if (key.release() ||
+        (key.keycode() >= XK_Shift_L && key.keycode() <= XK_Hyper_R))
       return;
+    if (!Touch(ctx))
+      return;
+    const int modifiers = key.modifier() & ~(kShiftMask | kLockMask);
+    if (ctx->IsComposing() || modifiers) {
+      Reset();
+      return;
+    }
     // Only a prompt backspace over a single character is a certain undo.
-    if (key.keycode() == XK_BackSpace && !key.modifier() &&
-        !ctx->IsComposing() && feedback.serial && !feedback.undo &&
-        committed_size == kHanBytes &&
-        Clock::now() - committed < kUndoTime &&
-        ctx->get_property("client_app") == client) {
-      history = history_before_commit;
-      feedback.undo = true;
+    if (key.keycode() == XK_BackSpace && !key.modifier()) {
+      if (new_lines > 0) {
+        --new_lines;
+        return;
+      }
+      if (feedback.serial && !feedback.undo && committed_size == kHanBytes &&
+          touched - committed < kUndoTime) {
+        history = history_before_commit;
+        feedback.undo = true;
+        return;
+      }
+      // Any other deletion takes a character away and settles nothing.
+      while (!history.empty()) {
+        const unsigned char last = history.back();
+        history.pop_back();
+        if ((last & 0xc0) != 0x80)
+          break;
+      }
+      feedback = {};
+      committed_size = 0;
+      return;
+    }
+    // The client inserts these itself. A new line leaves the text before it.
+    if (key.keycode() == XK_Return || key.keycode() == XK_KP_Enter) {
+      committed_size = 0;
+      ++new_lines;
+      return;
+    }
+    if (key.keycode() >= XK_space && key.keycode() <= XK_asciitilde) {
+      AppendOther(string(1, static_cast<char>(key.keycode())));
       return;
     }
     Reset();
@@ -251,10 +319,12 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
       first_ = false;
       if (auto state = state_.lock()) {
         try {
-          if (IsEligible(context_))
-            Consider(state.get());
-          else
-            state->Reset();
+          if (state->Touch(context_)) {
+            if (IsEligible(context_))
+              Consider(state.get());
+            else
+              state->Block();
+          }
         } catch (...) {
           state->Reset();
         }
@@ -446,7 +516,11 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
     }
   }));
   connections_.push_back(ctx->abort_notifier().connect(
-      [state](Context*) { state->Reset(); }));
+      [state](Context*) {
+        // Cancelling a composition leaves the text before it.
+        state->EndAttempt();
+        state->feedback = {};
+      }));
   connections_.push_back(ctx->update_notifier().connect([state](Context* c) {
     if (c->input().empty() && state->attempt) {
       state->EndAttempt();

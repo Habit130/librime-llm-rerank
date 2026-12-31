@@ -16,7 +16,8 @@ default, and installing the plugin doesn't start it.
 | `eval/choice_*.py`, `eval/keystroke_model.py` | The policy, its features and the small foreground model. |
 
 The filter is compiled with the plugin, so it always matches the engine it is loaded into. The
-process announces a protocol version, and the filter ignores any other version.
+process announces a protocol version, and the filter ignores any other version. A plugin and a
+runtime from different versions therefore leave the engine's order: change and restore them together.
 
 ## Behavior
 
@@ -28,7 +29,13 @@ process announces a protocol version, and the filter ignores any other version.
   the result. The foreground model runs only when the background result makes a move plausible.
 - A move must be the only change to the order. It is refused when the words for the whole input
   don't visibly end within 256 candidates.
-- An edited composition gets no suggestion.
+- An edited composition gets no suggestion. What `rolling_commit` leaves of one counts as new.
+- The preceding text includes punctuation, letters and digits. BackSpace takes the last character
+  away, and a new line or a canceled composition leaves the text alone. A key that may move the
+  caret, such as an arrow, clears it. Squirrel doesn't pass on Command shortcuts or mouse clicks, so
+  after a paste, an undo or a click in the same application the text can be out of date until one
+  of the other rules clears it. That can only cost accuracy.
+- A move needs a margin of 1.5 over every other word.
 - Text sent by [`rolling_commit`](rolling-commit.md) counts as context. It is no evidence about the order.
 - The process exits after five idle minutes, and the next word starts it again.
 
@@ -36,10 +43,11 @@ process announces a protocol version, and the filter ignores any other version.
 
 Session text is at most 64 characters, and it is held only in memory by the filter and the
 process. Neither uses it any more once the client application changes, 90 seconds pass without
-input, or the filter meets a key or commit it doesn't fully understand. No timer erases it: the
-filter clears it with the next input, and the process with the next request or when it exits. The
-process runs in a sandbox without
-network access, file writes or child processes. It keeps no log.
+input, or the filter meets a key that may have moved the caret. A click or a Command shortcut isn't
+such a key, because Squirrel doesn't pass it on. Turning English mode on clears it too, and nothing
+typed in that mode is held. No timer erases it: the filter clears it with the next input, and the
+process with the next request or when it exits. The process runs in a sandbox without network
+access, file writes or child processes. It keeps no log.
 
 The fitted coefficients, the models and the choices they come from are personal. They stay on
 the machine: never commit them, print them or attach them to an issue.
@@ -78,7 +86,7 @@ Python 3.11.
 | `keystroke/` | `lm_step.ort`, `model.json` and `vocab.json` of the 8M foreground model. |
 | `background/` | `config.json`, `tokenizer.json` and `model.safetensors`, 8-bit with group size 64. |
 | `profile.json` | `version` 1, `before_event`, and the `stopping` and `ranking` coefficients by feature name. |
-| `manifest.json` | The SHA-256 of every other file. The process refuses to start on any difference. This detects damage and mixed versions. It is not a defense against someone who can write to the directory. |
+| `manifest.json` | The SHA-256 of every other file. This detects damage and mixed versions. It is not a defense against someone who can write to the directory. The process refuses to start on any difference, extra files included, and the engine's order then stays without a notice. Test only on a copy: Python and ONNX Runtime leave files behind when they run here outside the sandbox. |
 
 Changing the runtime is a live deployment and needs habit's go-ahead.
 

@@ -22,7 +22,7 @@ using namespace std::chrono_literals;
 
 namespace {
 
-constexpr char kReady[] = "READY 2\n";
+constexpr char kReady[] = "READY 3\n";
 constexpr size_t kMaxFrame = 3500;
 constexpr char kPython[] = "/opt/homebrew/opt/python@3.11/bin/python3.11";
 // The scorer gets no network, writes no file and starts no process.
