@@ -199,7 +199,8 @@ void RollingCommitProcessor::OnUpdate(Context* ctx) {
   read_ = Read::kPending;
   offered_menu_.reset();
   if (!finish_word_ || !IsPlainInput(ctx->input()) ||
-      ctx->composition().size() != 1)
+      ctx->composition().size() != 1 ||
+      translator_->IsUserDictDisabledFor(ctx->input()))
     return;
   const auto& segment = ctx->composition().back();
   if (!segment.menu || segment.selected_index || segment.HasTag("paging"))

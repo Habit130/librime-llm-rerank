@@ -617,7 +617,11 @@ void SelectiveChoiceFilter::Project(Context* ctx, const string& property) {
       scorer_->Prefix(state_->serial, Hex(value));
     return;
   }
+  // A later spelling can change from open to settled or vice versa.
+  // The previous property still holds the other ticket. Never let it
+  // consume the current frame's single preview.
   if (shown->text().size() > kMaxWord ||
+      value != ctx->get_property("rolling_commit_offer") ||
       (value != ctx->get_property("rolling_commit_check") &&
        value != ctx->get_property("rolling_commit_open")))
     return;
@@ -631,6 +635,7 @@ void SelectiveChoiceFilter::Project(Context* ctx, const string& property) {
   auto ready = [weak, ctx, value, serial, refine] {
     const auto live = weak.lock();
     if (live && live->preview_serial() == serial && live->CanProject(ctx) &&
+        ctx->get_property("rolling_commit_offer") == value &&
         ctx->get_property("rolling_commit_project") == value)
       ctx->set_property(refine ? "rolling_commit_refined_result"
                                : "rolling_commit_result",

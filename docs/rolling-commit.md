@@ -86,8 +86,10 @@ only on a normal letter append. All properties below start with `rolling_commit_
    first component can already prime the reader through the transient `prefix` property.
    This step cannot commit a word.
 2. The processor verifies the entire displayed spelling. It compares personal confirmations
-   of the last component's spelling with longer spellings and phrases. All homophones
-   count towards the same stopping point. This measures where typing usually ends
+   of the last component's spelling with longer spellings and phrases. Homophones
+   count towards the same stopping point. The predictive dictionary lookup requests
+   up to 64 entries to bound work during typing. Continuations beyond
+   that window can be missed. This estimates where typing usually ends
    without favoring any particular candidate. A likely continuation of a
    standalone word stays editable. Inside a sentence the same evidence leaves the
    spelling open for a cadence check. When single-character commits are enabled, a standalone character with

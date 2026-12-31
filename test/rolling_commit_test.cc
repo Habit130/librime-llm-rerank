@@ -610,6 +610,7 @@ speller:
     - "abbrev/^([a-z]).+$/$1/"
 translator:
   dictionary: rolling
+  disable_user_dict_for_patterns: ["^anpai$"]
 rolling_commit:
   enabled: true
 )" << (require_history() ? "  min_uses: 3\n" : "");
@@ -708,6 +709,17 @@ TEST_F(RollingCommitFirstTest, TypesAWayThroughTheLastWordWithoutASpace) {
   EXPECT_EQ("晚上", Finish(ticket));
   EXPECT_STREQ("", api_->get_input(id_));
   EXPECT_EQ("", Finish(ticket));
+}
+
+TEST_F(RollingCommitFirstTest, KeepsTheMenuForExcludedSpellings) {
+  EXPECT_EQ("", Type("anpa"));
+  const string ticket = Ticket();
+  ASSERT_FALSE(ticket.empty());
+  EXPECT_EQ("", Type("i"));
+  EXPECT_EQ("", Ticket());
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_STREQ("anpai", api_->get_input(id_));
+  EXPECT_EQ("安排", Type(" "));
 }
 
 TEST_F(RollingCommitFirstTest, FinishesOnlyAnExactCompletePhraseOrSentence) {

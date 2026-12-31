@@ -228,6 +228,11 @@ class SelectiveChoiceTest : public ::testing::Test {
 
   Context* context() { return engine_->context(); }
 
+  void Offer(const string& kind, const string& ticket) {
+    context()->set_property("rolling_commit_offer", ticket);
+    context()->set_property(kind, ticket);
+  }
+
   void Press(int keycode, int modifier = 0) {
     context()->unhandled_key_notifier()(context(),
                                         KeyEvent(keycode, modifier));
@@ -480,7 +485,7 @@ TEST_F(SelectiveChoiceTest, PreparesOnlyAPrefixOfTheVisibleCandidate) {
 TEST_F(SelectiveChoiceTest, ProjectsTheDisplayedWordAndOnlyItsOwnFrame) {
   scorer_->choice = 1;
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_open", "1 12");
+  Offer("rolling_commit_open", "1 12");
   EXPECT_TRUE(scorer_->previews.empty()) << "client mark not captured yet";
   context()->set_property("rolling_commit_project", "1 11");
   EXPECT_TRUE(scorer_->previews.empty()) << "wrong menu";
@@ -491,7 +496,7 @@ TEST_F(SelectiveChoiceTest, ProjectsTheDisplayedWordAndOnlyItsOwnFrame) {
   EXPECT_EQ("", context()->get_property("rolling_commit_result"));
   auto first = scorer_->complete;
   Show("gongyuana", Words(kWords, 9));
-  context()->set_property("rolling_commit_check", "1 13");
+  Offer("rolling_commit_check", "1 13");
   context()->set_property("rolling_commit_project", "1 13");
   first();
   EXPECT_EQ("", context()->get_property("rolling_commit_result"));
@@ -500,9 +505,36 @@ TEST_F(SelectiveChoiceTest, ProjectsTheDisplayedWordAndOnlyItsOwnFrame) {
   EXPECT_EQ(2u, scorer_->frames.size());
 }
 
+TEST_F(SelectiveChoiceTest, OnlyTheCurrentOfferCanUseThePreviewSlot) {
+  Show("gongyuan", Words(kWords, 8));
+  Offer("rolling_commit_open", "1 11");
+  Show("gongyuana", Words(kWords, 9));
+  Offer("rolling_commit_check", "1 12");
+  context()->set_property("rolling_commit_project", "1 11");
+  EXPECT_TRUE(scorer_->previews.empty());
+  context()->set_property("rolling_commit_project", "1 12");
+  ASSERT_EQ(1u, scorer_->previews.size());
+  ASSERT_TRUE(scorer_->complete);
+  context()->set_property("rolling_commit_offer", "");
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+
+  Show("gongyuanan", Words(kWords, 10));
+  Offer("rolling_commit_open", "1 13");
+  context()->set_property("rolling_commit_project", "1 12");
+  EXPECT_EQ(1u, scorer_->previews.size());
+  context()->set_property("rolling_commit_project", "1 13");
+  ASSERT_EQ(2u, scorer_->previews.size());
+  scorer_->complete();
+  EXPECT_EQ("1 13", context()->get_property("rolling_commit_result"));
+  context()->set_property("rolling_commit_offer", "");
+  context()->set_property("rolling_commit_refine", "1 13");
+  EXPECT_TRUE(scorer_->refinements.empty());
+}
+
 TEST_F(SelectiveChoiceTest, RefinesOnlyTheMatchingOpenSpelling) {
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_open", "1 41");
+  Offer("rolling_commit_open", "1 41");
   context()->set_property("rolling_commit_project", "1 41");
   context()->set_property("rolling_commit_refine", "1 41");
   EXPECT_TRUE(scorer_->refinements.empty());
@@ -518,7 +550,7 @@ TEST_F(SelectiveChoiceTest, RefinesOnlyTheMatchingOpenSpelling) {
   context()->set_property("rolling_commit_refined_result", "");
   refined();
   EXPECT_EQ("", context()->get_property("rolling_commit_refined_result"));
-  context()->set_property("rolling_commit_check", "1 43");
+  Offer("rolling_commit_check", "1 43");
   context()->set_property("rolling_commit_project", "1 43");
   scorer_->complete();
   context()->set_property("rolling_commit_refine", "1 43");
@@ -535,7 +567,7 @@ TEST_F(SelectiveChoiceTest, OnlyInputExtendsTheSession) {
   EXPECT_EQ("e9878c", scorer_->Fields()[5]);
   time += 10s;
   context()->set_property("rolling_commit_prefix", "公");
-  context()->set_property("rolling_commit_open", "1 71");
+  Offer("rolling_commit_open", "1 71");
   context()->set_property("rolling_commit_project", "1 71");
   ASSERT_TRUE(scorer_->complete);
   time += 5s;
@@ -560,7 +592,7 @@ TEST_F(SelectiveChoiceTest, ExpiredOrDisabledReadsCannotSignalCompletion) {
   MakeFilter("luna_pinyin", [&] { return time; });
   Type("li", 0);
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_check", "1 72");
+  Offer("rolling_commit_check", "1 72");
   context()->set_property("rolling_commit_project", "1 72");
   ASSERT_TRUE(scorer_->complete);
   context()->set_option("rolling_commit_off", true);
@@ -580,7 +612,7 @@ TEST_F(SelectiveChoiceTest, ExpiredOrDisabledReadsCannotSignalCompletion) {
 TEST_F(SelectiveChoiceTest, ADeferredReadCannotTeachOrFollowAnotherFrame) {
   scorer_->loading = true;
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_check", "1 10");
+  Offer("rolling_commit_check", "1 10");
   context()->set_property("rolling_commit_project", "1 10");
   ASSERT_TRUE(scorer_->complete);
   ASSERT_FALSE(scorer_->weak_frame.expired());
@@ -596,24 +628,24 @@ TEST_F(SelectiveChoiceTest, ADeferredReadCannotTeachOrFollowAnotherFrame) {
 
 TEST_F(SelectiveChoiceTest, EditsAndExpiredSessionsDropCompletions) {
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_check", "1 1");
+  Offer("rolling_commit_check", "1 1");
   context()->set_property("rolling_commit_project", "1 1");
   ASSERT_TRUE(scorer_->complete);
   auto first = scorer_->complete;
   Show("gongyua", Words(kWords, 7));
   first();
-  context()->set_property("rolling_commit_check", "1 2");
+  Offer("rolling_commit_check", "1 2");
   context()->set_property("rolling_commit_project", "1 2");
   EXPECT_EQ(1u, scorer_->previews.size());
   context()->Clear();
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_check", "1 3");
+  Offer("rolling_commit_check", "1 3");
   context()->set_property("rolling_commit_project", "1 3");
   context()->set_property("client_app", "another");
   scorer_->complete();
   EXPECT_EQ("", context()->get_property("rolling_commit_result"));
   Show("gongyuan", Words(kWords, 8));
-  context()->set_property("rolling_commit_check", "1 4");
+  Offer("rolling_commit_check", "1 4");
   context()->set_property("rolling_commit_project", "1 4");
   filter_.reset();
   scorer_->complete();
