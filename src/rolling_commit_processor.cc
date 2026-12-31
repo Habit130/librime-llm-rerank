@@ -132,8 +132,9 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
       user_dictionary_->Load()) {
     user_dictionary_->Attach(dictionary_->primary_table(),
                              dictionary_->prism());
-    lookup_ = [this](const string& code, const string& word, char next) {
-      return LookUp(code, word, next);
+    lookup_ = [this](const string& code, const string& word,
+                     const string& suffix) {
+      return LookUp(code, word, suffix);
     };
   }
 }
@@ -150,7 +151,7 @@ void RollingCommitProcessor::Reset() {
 
 WordUse RollingCommitProcessor::LookUp(const string& code,
                                        const string& word,
-                                       char next) const {
+                                       const string& suffix) const {
   WordUse use;
   SyllableGraph graph;
   Syllabifier syllabifier;
@@ -180,9 +181,14 @@ WordUse RollingCommitProcessor::LookUp(const string& code,
     if (last.empty())
       continue;
     use.chosen += entry->commit_count;
-    // For example, the n after fa could start a new word or complete fan.
-    if (dictionary_->prism()->HasKey(last + next))
-      use.can_extend = true;
+    // A spelling can cross the cut by several letters (xu + an = xuan).
+    if (use.chosen < kDominance && !use.can_extend) {
+      vector<Prism::Match> matches;
+      dictionary_->prism()->CommonPrefixSearch(last + suffix, &matches);
+      use.can_extend = std::any_of(
+          matches.begin(), matches.end(),
+          [&](const auto& match) { return match.length > last.size(); });
+    }
   }
   return use;
 }
@@ -263,7 +269,7 @@ size_t RollingCommitProcessor::CountSettled(vector<Word>& words,
     if (word.text == next.text && (single || next.full_spelling))
       break;
     const auto use = lookup_(input.substr(start, word.end - start), word.entry,
-                             input[word.end]);
+                             input.substr(word.end));
     if (use.chosen < (single ? min_single_uses_ : min_uses_) ||
         use.others > use.chosen / kDominance) {
       // A longer suffix cannot strengthen the record for this exact word.

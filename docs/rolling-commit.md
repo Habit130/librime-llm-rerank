@@ -45,8 +45,9 @@ for manual confirmation while they appear that way.
 With fewer than twenty uses, one competing choice would be enough to stop the word. Two extra
 checks apply in that case.
 
-- If the first letter after the word can extend its last syllable, leave the word editable.
-  For instance, in `kaifanianqing` the `n` after `kaifa` could also finish `fan`.
+- If the letters after the word can extend its last syllable, leave the word editable.
+  In `kaifanianqing` the `n` after `kaifa` could finish `fan`. In `bixuanpai` both letters of
+  `an` after `bixu` could be part of `xuan`.
 - Wait until the following word is fully spelled or its dictionary entry has at least `min_uses`
   confirmations. That following word still has to pass every check before it can go itself.
 

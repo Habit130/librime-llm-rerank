@@ -84,7 +84,7 @@ class RollingCommitTest : public ::testing::Test {
     ticket.name_space = "processor";
     processor_ = std::make_unique<RollingCommitProcessor>(ticket);
     processor_->set_lookup(
-        [this](const string& code, const string& word, char) {
+        [this](const string& code, const string& word, const string&) {
           codes_.push_back(code);
           return uses_[word];
         });
@@ -488,6 +488,8 @@ engine:
   translators: [script_translator]
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyz
+  algebra:
+    - "abbrev/^([a-z]).+$/$1/"
 translator:
   dictionary: rolling
 rolling_commit:
@@ -496,7 +498,9 @@ rolling_commit:
     std::ofstream(root_ + "/rolling.dict.yaml")
         << "---\nname: rolling\nversion: '1.0'\nsort: original\n...\n"
         << "我们\two men\t100\n今天\tjin tian\t100\n晚上\twan shang\t100\n"
-        << "开发\tkai fa\t100\n年轻\tnian qing\t100\n饭\tfan\t100\n";
+        << "开发\tkai fa\t100\n年轻\tnian qing\t100\n饭\tfan\t100\n"
+        << "必须\tbi xu\t100\n安排\tan pai\t100\n选\txuan\t100\n"
+        << "晚\twan\t1\n瓦\twa\t1\n";
     api_ = rime_get_api();
     ASSERT_NE(nullptr, api_);
     const string build = root_ + "/build";
@@ -564,6 +568,25 @@ TEST_F(RollingCommitEngineTest, KeepsAPossibleLongerSpellingEditable) {
   EXPECT_EQ("", Type(keys));
   EXPECT_STREQ(keys.c_str(), api_->get_input(id_));
   EXPECT_EQ("开发年轻晚上", Type(" "));
+}
+
+TEST_F(RollingCommitEngineTest, FullSpellingHistoryCannotSendAbbreviations) {
+  for (int i = 0; i < 3; ++i)
+    ASSERT_EQ("我们", Type("women "));
+  const string keys = "wmjintianwanshang";
+  EXPECT_EQ("", Type(keys));
+  EXPECT_STREQ(keys.c_str(), api_->get_input(id_));
+  EXPECT_EQ("我们今天晚上", Type(" "));
+}
+
+TEST_F(RollingCommitEngineTest, ChecksMoreThanOneLetterAcrossTheBoundary) {
+  for (int i = 0; i < 3; ++i)
+    ASSERT_EQ("必须", Type("bixu "));
+  // xu + a is absent from this dictionary, but xu + an is a syllable.
+  const string keys = "bixuanpaiwanshang";
+  EXPECT_EQ("", Type(keys));
+  EXPECT_STREQ(keys.c_str(), api_->get_input(id_));
+  EXPECT_EQ("必须安排晚上", Type(" "));
 }
 
 }  // namespace

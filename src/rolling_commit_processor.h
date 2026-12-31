@@ -30,8 +30,9 @@ struct WordUse {
 // See docs/rolling-commit.md.
 class RollingCommitProcessor : public Processor {
  public:
-  using UseLookup =
-      function<WordUse(const string& code, const string& word, char next)>;
+  using UseLookup = function<WordUse(const string& code,
+                                     const string& word,
+                                     const string& suffix)>;
 
   explicit RollingCommitProcessor(const Ticket& ticket);
   ~RollingCommitProcessor() override;
@@ -55,7 +56,9 @@ class RollingCommitProcessor : public Processor {
 
   bool ReadWords(Context* ctx, vector<Word>* words) const;
   size_t CountSettled(vector<Word>& words, const string& input) const;
-  WordUse LookUp(const string& code, const string& word, char next) const;
+  WordUse LookUp(const string& code,
+                 const string& word,
+                 const string& suffix) const;
   void Reset();
 
   bool enabled_ = false;
