@@ -110,6 +110,9 @@ bool IsEligible(Context* ctx) {
 // forgotten when the client application changes, after an idle pause, and on
 // any key that may have moved the caret.
 struct SelectiveChoiceState {
+  explicit SelectiveChoiceState(SelectiveChoiceFilter::SessionClock now)
+      : now(std::move(now)) {}
+
   // What happened to the last scored frame, reported once with the next one.
   struct Feedback {
     uint64_t serial = 0;
@@ -132,6 +135,7 @@ struct SelectiveChoiceState {
   string code;
   vector<string> words;  // In the engine's order.
   Feedback feedback;
+  const SelectiveChoiceFilter::SessionClock now;
   Clock::time_point touched{};
   Clock::time_point committed{};
   bool moved = false;
@@ -166,20 +170,33 @@ struct SelectiveChoiceState {
     committed = {};
   }
 
-  // Every event passes here first, so nothing is added to text that should be
-  // forgotten. Returns whether the session may be followed.
-  bool Touch(Context* ctx) {
+  // Checking a speculative read or its completion is not input. Even if a
+  // cold read takes seconds, idle time still runs from the last real event.
+  bool Check(Context* ctx, Clock::time_point time) {
     const string app = ctx->get_property("client_app");
-    const auto now = Clock::now();
-    if (app != client || now - touched > kIdle) {
+    if (app != client || time - touched >= kIdle) {
       Reset();
       client = app;
     }
-    touched = now;
     if (IsWriting(ctx))
       return true;
     Reset();
     return false;
+  }
+
+  bool Touch(Context* ctx) {
+    const auto time = now();
+    if (!Check(ctx, time))
+      return false;
+    touched = time;
+    return true;
+  }
+
+  bool CanProject(Context* ctx) {
+    return Check(ctx, now()) && preview_serial() && !blocked &&
+           IsEligible(ctx) && code == ctx->input() &&
+           !ctx->get_option("rolling_commit_off") &&
+           !ctx->get_option("_hide_candidate");
   }
 
   void BeginFrame(Context* ctx) {
@@ -491,7 +508,8 @@ class SelectiveChoiceTranslation : public PrefetchTranslation {
 
 }  // namespace
 
-SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
+SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket,
+                                             SessionClock now)
     : Filter(ticket) {
   if (name_space_ == "filter")
     name_space_ = "selective_choice";
@@ -516,7 +534,7 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
       runtime_ = string(home) +
                  "/Library/Application Support/Squirrel/SelectiveChoice/current";
   }
-  auto state = state_ = std::make_shared<SelectiveChoiceState>();
+  auto state = state_ = std::make_shared<SelectiveChoiceState>(std::move(now));
   const auto prepare = [this, state] {
     try {
       if (scorer_)
@@ -582,10 +600,7 @@ SelectiveChoiceFilter::SelectiveChoiceFilter(const Ticket& ticket)
 
 void SelectiveChoiceFilter::Project(Context* ctx, const string& property) {
   const string value = ctx->get_property(property);
-  if (!scorer_ || value.empty() || !state_->Touch(ctx) ||
-      !state_->preview_serial() || state_->blocked || !IsEligible(ctx) ||
-      state_->code != ctx->input() || ctx->get_option("rolling_commit_off") ||
-      ctx->get_option("_hide_candidate"))
+  if (!scorer_ || value.empty() || !state_->CanProject(ctx))
     return;
   const auto& segment = ctx->composition().back();
   if (!segment.menu || !segment.menu->candidate_count() ||
@@ -615,9 +630,7 @@ void SelectiveChoiceFilter::Project(Context* ctx, const string& property) {
   std::weak_ptr<SelectiveChoiceState> weak = state_;
   auto ready = [weak, ctx, value, serial, refine] {
     const auto live = weak.lock();
-    // Touch can invalidate an otherwise matching frame on a session break.
-    if (live && live->preview_serial() == serial && live->Touch(ctx) &&
-        live->preview_serial() == serial && live->code == ctx->input() &&
+    if (live && live->preview_serial() == serial && live->CanProject(ctx) &&
         ctx->get_property("rolling_commit_project") == value)
       ctx->set_property(refine ? "rolling_commit_refined_result"
                                : "rolling_commit_result",

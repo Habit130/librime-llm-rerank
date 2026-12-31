@@ -207,7 +207,8 @@ class SelectiveChoiceTest : public ::testing::Test {
     Service::instance().deployer().app_name = app_name_;
   }
 
-  void MakeFilter(const string& schema_id = "luna_pinyin") {
+  void MakeFilter(const string& schema_id = "luna_pinyin",
+                  SelectiveChoiceFilter::SessionClock now = Clock::now) {
     filter_.reset();
     auto* copy = new Config;
     bool value = false;
@@ -221,7 +222,7 @@ class SelectiveChoiceTest : public ::testing::Test {
     ticket.engine = engine_.get();
     ticket.schema = schema_.get();
     ticket.name_space = "filter";
-    filter_ = std::make_unique<SelectiveChoiceFilter>(ticket);
+    filter_ = std::make_unique<SelectiveChoiceFilter>(ticket, std::move(now));
     filter_->set_scorer(scorer_);
   }
 
@@ -522,6 +523,58 @@ TEST_F(SelectiveChoiceTest, RefinesOnlyTheMatchingOpenSpelling) {
   scorer_->complete();
   context()->set_property("rolling_commit_refine", "1 43");
   EXPECT_EQ(1u, scorer_->refinements.size());
+}
+
+TEST_F(SelectiveChoiceTest, OnlyInputExtendsTheSession) {
+  auto time = Clock::now();
+  MakeFilter("luna_pinyin", [&] { return time; });
+  Type("li", 0);
+  const auto session = scorer_->Fields()[0];
+  time += 70s;
+  Show("gongyuan", Words(kWords, 8));
+  EXPECT_EQ("e9878c", scorer_->Fields()[5]);
+  time += 10s;
+  context()->set_property("rolling_commit_prefix", "公");
+  context()->set_property("rolling_commit_open", "1 71");
+  context()->set_property("rolling_commit_project", "1 71");
+  ASSERT_TRUE(scorer_->complete);
+  time += 5s;
+  scorer_->complete();
+  EXPECT_EQ("1 71", context()->get_property("rolling_commit_result"));
+  time += 5s;
+  context()->set_property("rolling_commit_refine", "1 71");
+  ASSERT_EQ(1u, scorer_->refinements.size());
+  time += 5s;
+  scorer_->complete();
+  EXPECT_EQ("1 71", context()->get_property("rolling_commit_refined_result"));
+  // The client rejected the mark. No commit followed either read.
+  time += 66s;
+  context()->Clear();
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_NE(session, scorer_->Fields()[0]);
+  EXPECT_EQ("-", scorer_->Fields()[5]);
+}
+
+TEST_F(SelectiveChoiceTest, ExpiredOrDisabledReadsCannotSignalCompletion) {
+  auto time = Clock::now();
+  MakeFilter("luna_pinyin", [&] { return time; });
+  Type("li", 0);
+  Show("gongyuan", Words(kWords, 8));
+  context()->set_property("rolling_commit_check", "1 72");
+  context()->set_property("rolling_commit_project", "1 72");
+  ASSERT_TRUE(scorer_->complete);
+  context()->set_option("rolling_commit_off", true);
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  context()->set_option("rolling_commit_off", false);
+  time += 90s;
+  scorer_->complete();
+  EXPECT_EQ("", context()->get_property("rolling_commit_result"));
+  context()->set_property("rolling_commit_prefix", "公");
+  EXPECT_TRUE(scorer_->prefixes.empty());
+  context()->Clear();
+  Show("li", Words({"里", "力"}, 2));
+  EXPECT_EQ("-", scorer_->Fields()[5]);
 }
 
 TEST_F(SelectiveChoiceTest, ADeferredReadCannotTeachOrFollowAnotherFrame) {

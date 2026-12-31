@@ -5,6 +5,7 @@
 #ifndef RIME_SELECTIVE_CHOICE_FILTER_H_
 #define RIME_SELECTIVE_CHOICE_FILTER_H_
 
+#include <functional>
 #include <memory>
 
 #include <rime/common.h>
@@ -22,7 +23,10 @@ struct SelectiveChoiceState;
 // unexpected keeps the engine's order. See docs/selective-choice.md.
 class SelectiveChoiceFilter : public Filter {
  public:
-  explicit SelectiveChoiceFilter(const Ticket& ticket);
+  using SessionClock = function<SelectiveChoiceScorer::Clock::time_point()>;
+  explicit SelectiveChoiceFilter(
+      const Ticket& ticket,
+      SessionClock now = SelectiveChoiceScorer::Clock::now);
   ~SelectiveChoiceFilter() override;
 
   an<Translation> Apply(an<Translation> translation,

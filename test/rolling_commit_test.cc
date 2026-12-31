@@ -620,6 +620,7 @@ rolling_commit:
         << "必须\tbi xu\t100\n安排\tan pai\t100\n选\txuan\t100\n"
         << "先\txian\t100\n香\txiang\t100\n"
         << "我\two\t100\n优先\tyou xian\t100\n邮箱\tyou xiang\t100\n"
+        << "有限\tyou xian\t1\n"
         << "春夏秋冬\tchun xia qiu dong\t500\n"
         << "晚\twan\t1\n瓦\twa\t1\n";
     api_ = rime_get_api();
@@ -809,6 +810,19 @@ TEST_F(RollingCommitFirstTest, APersonalWordCanStillGrowOneMoreLetter) {
   EXPECT_EQ("", Type("g"));
   EXPECT_EQ("", Finish(ticket));
   EXPECT_EQ("邮箱", Finish(Ticket()));
+}
+
+TEST_F(RollingCommitFirstTest, HomophonesShareOneSpellingBoundary) {
+  EXPECT_EQ("优先", Type("youxian "));
+  EXPECT_EQ("有限", Type("youxian2"));
+  for (int i = 0; i < 2; ++i)
+    EXPECT_EQ("邮箱", Type("youxiang "));
+  // Neither word alone matches the two continuations. Together they do.
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  ASSERT_FALSE(ticket.empty());
+  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
 }
 
 TEST_F(RollingCommitFirstTest, CommonContinuationDoesNotVetoAWholeSentence) {

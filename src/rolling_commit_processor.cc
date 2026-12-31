@@ -259,6 +259,8 @@ RollingCommitProcessor::Boundary RollingCommitProcessor::ClassifyBoundary(
     return Boundary::kOpen;
   int64_t stops = 0;
   int64_t continuations = 0;
+  // The decision concerns the end of a spelling. All its homophones
+  // provide the same evidence about whether another letter follows.
   if (user_dictionary_ && user_dictionary_->loaded()) {
     UserDictEntryIterator entries;
     user_dictionary_->LookupWords(&entries, spelling, true, 64);

@@ -86,8 +86,9 @@ Session text is at most 64 characters, and it is held only in memory by the filt
 process. Neither uses it any more once the client application changes, 90 seconds pass without
 input, or the filter meets a key that may have moved the caret. A click or a Command shortcut isn't
 such a key, because Squirrel doesn't pass it on. Turning English mode on clears it too, and nothing
-typed in that mode is held. No timer erases it: the filter clears it with the next input, and the
-process with the next request or when it exits. The process runs in a sandbox without network
+typed in that mode is held. The filter checks expiry on the next input, speculative read or
+completion. Only input and commits refresh its idle clock. The process checks on the next
+request and keeps no state on exit. The process runs in a sandbox without network
 access, file writes or child processes. It keeps no log.
 
 The fitted coefficients, the models and the choices they come from are personal. They stay on
