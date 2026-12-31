@@ -6,9 +6,8 @@ It is off by default, and installing the plugin doesn't enable it.
 
 ## Behavior
 
-Typing `womenjintianwanshang` without a space shows a sentence as before. Once 我们 has stopped
-changing and enough text follows it, the next letter sends 我们 and leaves `jintianwanshang`
-composing. Space, digits, punctuation and Escape work as before on what is left.
+Typing `womenmingtian` without a space shows a sentence as before. Once 我们 has stopped changing and
+enough text follows it, the next letter sends 我们 and leaves the rest composing. Space, digits, punctuation and Escape work as before on what is left.
 
 - It acts only on a lowercase letter without modifiers. Any other key means the user is deciding,
   and the count of stable keys starts over.
@@ -16,6 +15,9 @@ composing. Space, digits, punctuation and Escape work as before on what is left.
   hasn't seen as the first candidate.
 - It works on `luna_pinyin` with `zh_hans` on, for one untouched segment of plain letters with the
   caret at the end and the first candidate highlighted.
+- A word is what the engine used to build the sentence. That can be a longer phrase from its
+  vocabulary, such as 我们今天. A phrase without a record of its own stops the processor, even when the
+  user often types its parts.
 - Words go in order. A word that it isn't sure about stops it, and everything from there on waits for
   the user.
 
