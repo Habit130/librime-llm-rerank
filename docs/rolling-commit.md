@@ -94,7 +94,8 @@ only on a normal letter append. All properties below start with `rolling_commit_
    frontend compares its arrival with recent intervals between letters for open
    spellings. If it arrived early, the frontend can request one `refine` read to
    prepare for the next clause. Only its `rolling_commit_refined` result can advance
-   the same ticket. Two early results leave the spelling editable.
+   the same ticket. After two fast results the frontend can keep the ticket until
+   the current input queue drains. Any intervening key can still cancel it.
 5. After validating the client, source, marked range and ticket, the frontend may
    return `finish` once. The processor rechecks the menu, first candidate and exact
    spelling, sends the displayed text and clears the composition.
