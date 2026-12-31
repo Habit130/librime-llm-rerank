@@ -125,12 +125,19 @@ Python 3.11.
 | `profile.json` | `version` 1, `before_event`, and the `stopping` and `ranking` coefficients by feature name. |
 | `manifest.json` | The SHA-256 of every other file. This detects damage and mixed versions. It is not a defense against someone who can write to the directory. The process refuses to start on any difference, extra files included, and the engine's order then stays without a notice. Test only on a copy: Python and ONNX Runtime leave files behind when they run here outside the sandbox. |
 
+At startup the native kernel can dequantize 32 × 64 tiles directly into the
+packed bfloat16 panels. With an older kernel that has only `project`, the reader
+keeps the NumPy conversion. Both paths use the same row order and rounding.
+The checkpoint, model and per-key scoring are unchanged by this optimization.
+
 Changing the runtime is a live deployment and needs habit's go-ahead.
 
 ## Tests
 
 `test/selective_choice_test.cc` covers the filter with a fake scorer and the process channel with
-shell scripts. `eval/test_choice_service.py` covers the scorer with fake models.
-`eval/test_choice_background.py` compares the kernel with numpy and skips without SME. No test
+shell scripts. A Python fixture writes startup and projection results to the actual pipe
+and the test pumps the main queue. `eval/test_choice_service.py` covers the scorer with fake models.
+`eval/test_choice_background.py` checks the fallback converter and, on SME hardware, compares
+packed bits and matrix products with NumPy. No test
 covers the real models or live input, so compare a changed runtime with the installed one on
 synthetic input before asking to install it.

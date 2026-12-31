@@ -73,18 +73,9 @@ class _Checkpoint:
             raise ValueError("Invalid quantization")
         return data.reshape(rows, columns // GROUP, GROUP), scales, biases
 
-    def matrix(self, *keys):
-        """Dequantized matrices, stacked by rows."""
-        parts = []
-        for key in keys:
-            data, scales, biases = self.quantized(key)
-            out = np.empty(data.shape, np.float32)
-            for start in range(0, len(data), 4096):
-                block = slice(start, start + 4096)
-                np.multiply(data[block], scales[block, :, None], out=out[block])
-                out[block] += biases[block, :, None]
-            parts.append(out.reshape(len(data), -1))
-        return np.concatenate(parts, axis=0)
+    def packed(self, kernel, *keys):
+        """Concatenate directly into the final row panels of the layer."""
+        return kernel.pack_groups([self.quantized(key) for key in keys])
 
     def finish(self):
         if self._used != self._index.keys():
@@ -97,7 +88,8 @@ class Kernel:
     def __init__(self, path):
         if platform.machine() != "arm64":
             raise RuntimeError("The background model needs ARM SME")
-        self._call = ctypes.CDLL(str(path)).project
+        library = ctypes.CDLL(str(path))
+        self._call = library.project
         self._call.restype = ctypes.c_int
         pointer = np.ctypeslib.ndpointer
         flags = ("C_CONTIGUOUS", "ALIGNED")
@@ -106,6 +98,45 @@ class Kernel:
             pointer(dtype=np.uint16, ndim=4, flags=flags),
             pointer(dtype=np.float32, ndim=2, flags=flags + ("WRITEABLE",)),
             ctypes.c_int, ctypes.c_int, ctypes.c_int]
+
+        self._pack = getattr(library, "pack_groups", None)
+        if self._pack is not None:
+            self._pack.restype = ctypes.c_int
+            self._pack.argtypes = [
+                pointer(dtype=np.uint8, ndim=3, flags=flags),
+                pointer(dtype=np.float32, ndim=2, flags=flags),
+                pointer(dtype=np.float32, ndim=2, flags=flags),
+                pointer(dtype=np.uint16, ndim=4, flags=flags + ("WRITEABLE",)),
+                ctypes.c_int, ctypes.c_int]
+
+    def pack_groups(self, tensors):
+        """Dequantize contiguous groups of 64 directly into packed bfloat16."""
+        if not tensors or any(data.ndim != 3 for data, _, _ in tensors):
+            raise ValueError("Invalid matrix dimensions")
+        rows = sum(len(data) for data, _, _ in tensors)
+        groups = tensors[0][0].shape[1]
+        depth = groups * GROUP
+        if not 64 <= rows <= 6144 or not 64 <= depth <= 3072:
+            raise ValueError("Unsupported matrix")
+        for data, scales, biases in tensors:
+            if (not len(data) or len(data) % 64 or data.shape != (len(data), groups, GROUP)
+                    or data.dtype != np.uint8 or scales.shape != (len(data), groups)
+                    or biases.shape != scales.shape or scales.dtype != np.float32
+                    or biases.dtype != np.float32):
+                raise ValueError("Unsupported groups")
+        packed = np.empty((rows // 32, depth // 2, 32, 2), np.uint16)
+        start = 0
+        for data, scales, biases in tensors:
+            end = start + len(data) // 32
+            target = packed[start:end]
+            if self._pack is None:
+                # Existing kernels only export project().
+                values = data * scales[..., None] + biases[..., None]
+                target[:] = self.pack(values.reshape(len(data), depth))
+            elif self._pack(data, scales, biases, target, len(data), depth):
+                raise ValueError("Invalid packed matrix")
+            start = end
+        return packed
 
     @staticmethod
     def pack(matrix):
@@ -134,18 +165,18 @@ class Kernel:
 
 
 class _Layer:
-    def __init__(self, checkpoint, index):
+    def __init__(self, checkpoint, index, kernel):
         name = "model.layers.%d." % index
         attention, mlp = name + "self_attn.", name + "mlp."
         self.input_norm = checkpoint.array(name + "input_layernorm.weight")
         self.output_norm = checkpoint.array(name + "post_attention_layernorm.weight")
         self.query_norm = checkpoint.array(attention + "q_norm.weight")
         self.key_norm = checkpoint.array(attention + "k_norm.weight")
-        self.qkv = Kernel.pack(checkpoint.matrix(
-            attention + "q_proj", attention + "k_proj", attention + "v_proj"))
-        self.output = Kernel.pack(checkpoint.matrix(attention + "o_proj"))
-        self.gate = Kernel.pack(checkpoint.matrix(mlp + "gate_proj", mlp + "up_proj"))
-        self.down = Kernel.pack(checkpoint.matrix(mlp + "down_proj"))
+        self.qkv = checkpoint.packed(
+            kernel, attention + "q_proj", attention + "k_proj", attention + "v_proj")
+        self.output = checkpoint.packed(kernel, attention + "o_proj")
+        self.gate = checkpoint.packed(kernel, mlp + "gate_proj", mlp + "up_proj")
+        self.down = checkpoint.packed(kernel, mlp + "down_proj")
 
 
 def _product(x, y):
@@ -189,7 +220,7 @@ class BackgroundModel:
         if self._embedding[0].shape != (VOCABULARY, WIDTH // GROUP, GROUP):
             raise ValueError("Invalid embedding")
         self._final_norm = checkpoint.array("model.norm.weight")
-        self._layers = [_Layer(checkpoint, i) for i in range(LAYERS)]
+        self._layers = [_Layer(checkpoint, i, self._multiply) for i in range(LAYERS)]
         checkpoint.finish()
 
     def _encode(self, text):
