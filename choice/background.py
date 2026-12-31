@@ -202,8 +202,8 @@ class BackgroundModel:
         data, scales, biases = (part[ids] for part in self._embedding)
         return (data * scales[..., None] + biases[..., None]).reshape(len(ids), WIDTH)
 
-    def read(self, context):
-        """The final hidden state after the last characters of the context."""
+    def read(self, context, *, cancelled=None):
+        """The final context state, or None when its job has been retired."""
         ids = self._encode("\n" + context[-CONTEXT_CHARACTERS:])[-CONTEXT_TOKENS:]
         n = len(ids)
         hidden = self._embed(ids)
@@ -214,6 +214,10 @@ class BackgroundModel:
             return x.reshape(n, count, 128).transpose(1, 0, 2)
 
         for layer in self._layers:
+            # Drop superseded work between layers. A partial state is never
+            # scored, even if a later attempt happens to repeat this text.
+            if cancelled is not None and cancelled():
+                return None
             qkv = self._multiply(_norm(hidden, layer.input_norm), layer.qkv)
             q = _rotate(_norm(heads(qkv[:, :2048], 16), layer.query_norm), cos, sin)
             k = _rotate(_norm(heads(qkv[:, 2048:3072], 8), layer.key_norm), cos, sin)

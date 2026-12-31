@@ -67,6 +67,17 @@ class TestContext(unittest.TestCase):
         self.assertEqual(self.call(q, (0., 30., 35.)).winner, 0)
         self.assertEqual(self.call(q, (0., 30., 35.1)).winner, 2)
 
+    def test_extra_context_only_for_an_ordinary_single_character_leader(self):
+        short = frame(code="li", words=("里", "力"))
+        values = (0., 2.8)
+        self.assertEqual(self.call(short, values, margin=1.5).winner, 0)
+        self.assertEqual(self.call(short, values, margin=1.5, single_context_weight=.6).winner, 1)
+        self.assertEqual(self.call(self.f, values, margin=1.5, single_context_weight=.6).winner, 0)
+        retry = frame(code="li", words=("里", "力"), undone=("li", "里"))
+        self.assertEqual(self.call(retry, (0., .46), single_context_weight=.6).winner, 0)
+        for weight in (None, 1., "0.6", True, math.nan):
+            self.assertEqual(self.call(short, values, single_context_weight=weight).reason, "invalid_input")
+
     def test_cheap_exclusions_do_not_call_local_model(self):
         self.assertEqual(self.call(weights=model(intercept=-4.)).reason, "keep_typing")
         self.assertFalse(self.call(values=(.5, 0.)).scored)

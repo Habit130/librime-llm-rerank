@@ -14,6 +14,7 @@
 
 namespace rime {
 
+class Context;
 struct SelectiveChoiceState;
 
 // Moves at most one of candidates 2-5 to the front when a local scorer is
@@ -33,6 +34,7 @@ class SelectiveChoiceFilter : public Filter {
   }
 
  private:
+  void Project(Context* context, const string& property);
   // Weakly held by translations, which can outlive the filter.
   std::shared_ptr<SelectiveChoiceState> state_;
   std::shared_ptr<SelectiveChoiceScorer> scorer_;

@@ -86,17 +86,20 @@ def _eligible(frame, words):
 
 
 def propose(frame: Frame, history: ContextHistory, model: ContextModel,
-            background, scorer, *, margin=2.5) -> Decision:
+            background, scorer, *, margin=2.5, single_context_weight=.5) -> Decision:
     """Propose at most one promotion, with no waiting for background work.
 
     scorer(context, words) returns a tuple of contextual and empty-context
     log-score tuples. The two supported ordinary margins define a conservative
-    arm and a less restrictive comparison. No target is an input.
+    arm and a less restrictive comparison. A first candidate of one character
+    can use a slightly higher background weight, except during an explicit
+    retry. No target is an input.
     """
     called = False
     try:
         if (not isinstance(history, ContextHistory) or not isinstance(model, ContextModel)
-                or type(margin) is not float or margin not in (1.5, 2.5)):
+                or type(margin) is not float or margin not in (1.5, 2.5)
+                or type(single_context_weight) is not float or single_context_weight not in (.5, .6)):
             return Decision(reason="invalid_input")
         words = history.validate(frame)
         if frame.event < model.before_event or not _eligible(frame, words):
@@ -132,7 +135,8 @@ def propose(frame: Frame, history: ContextHistory, model: ContextModel,
         rows = history.ranking_features(frame)
         zeros = (0.,) * len(words)
         base = _design(rows, (zeros, zeros))
-        scores = [_dot(model.ranking, row) + .5 * value
+        weight = single_context_weight if len(words[0]) == 1 and not retry else .5
+        scores = [_dot(model.ranking, row) + weight * value
                   for row, value in zip(base, background.values, strict=True)]
         if not retry and max(scores[1:]) - scores[0] <= -.25:
             return Decision(reason="original")

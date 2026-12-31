@@ -1,8 +1,10 @@
 import json
+import os
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,9 +33,11 @@ class Background:
         self.allowed = threading.Event()
         self.allowed.set()
         self.contexts = []
+        self.started = threading.Event()
 
-    def read(self, context):
+    def read(self, context, *, cancelled=None):
         self.contexts.append(context)
+        self.started.set()
         self.allowed.wait(5)
         return context
 
@@ -57,10 +61,387 @@ class ServiceTest(unittest.TestCase):
         reader = self.service._background
         for _ in range(500):
             with reader._changed:
-                if reader._done is not None:
+                if reader._active in reader._results:
                     return
             threading.Event().wait(.01)
         self.fail("The background reader did not finish")
+
+    def prepare(self, context, session=1):
+        self.service.prepare(f"W {session} {encode(context)}\n".encode())
+
+    def preview(self, serial, word, notice):
+        self.service.preview(f"F {serial} {encode(word)}\n".encode(), notice)
+
+    def refine(self, serial, notice):
+        self.service.refine(f"R {serial}\n".encode(), notice)
+
+    def test_refinement_prepares_the_next_clause_once(self):
+        done = threading.Event()
+        replies = []
+
+        def notice(serial):
+            replies.append(serial)
+            done.set()
+
+        self.service.step(request(1, context=""))
+        self.refine(1, notice)  # no first read
+        self.preview(1, "公园", notice)
+        self.assertTrue(done.wait(3))
+        done.clear()
+        self.refine(2, notice)  # not this frame
+        self.refine(1, notice)
+        self.refine(1, notice)
+        self.assertTrue(done.wait(3))
+        self.assertEqual([1, scorer.REFINED | 1], replies)
+        self.assertEqual(["公园", "公元", "公园，", "公园。"], self.background.contexts)
+        self.prepare("公园")
+        self.assertEqual(1, self.service.step(request(2, attempt=2, context="公园，")))
+        self.assertEqual(4, len(self.background.contexts))
+        self.assertEqual((), self.service._history._choices.choices("gongyuan"))
+        self.service.step(request(3, attempt=3, context="公园。"))
+        self.settle()
+        self.assertEqual(5, len(self.background.contexts))
+
+    def test_a_different_commit_or_session_drops_the_clause_cache(self):
+        for i in (1, 3):
+            done = threading.Event()
+            self.service.step(request(i, attempt=i, context=""))
+            self.preview(i, "公园", lambda serial: done.set())
+            self.assertTrue(done.wait(3))
+            done.clear()
+            self.refine(i, lambda serial: done.set())
+            self.assertTrue(done.wait(3))
+            self.prepare("公元" if i == 1 else "公园")
+            self.service.step(request(i + 1, attempt=i + 1, context="公园。",
+                                      session=1 if i == 1 else 2))
+            self.settle()
+            self.assertEqual(i + 1, self.background.contexts.count("公园。"))
+
+    def test_typing_on_cancels_the_refinement(self):
+        wait = threading.Event()
+        self.service.step(request(1, context="", words=()))
+        self.preview(1, "公园", lambda serial: wait.set())
+        self.assertTrue(wait.wait(3))
+        self.background.started.clear()
+        self.background.allowed.clear()
+        replies = []
+        self.refine(1, replies.append)
+        self.assertTrue(self.background.started.wait(3))
+        self.service.step(request(2, code="gongyuana", context="", words=()))
+        self.background.allowed.set()
+        self.service.step(request(3, attempt=2, context="公园啊"))
+        self.settle()
+        self.assertEqual(["公园", "公园，", "公园啊"], self.background.contexts)
+        self.assertEqual([], replies)
+        for serial in (-1, 0, scorer.REFINED):
+            with self.assertRaises(ValueError):
+                self.refine(serial, replies.append)
+        with self.assertRaises(ValueError):
+            self.service.step(request(scorer.REFINED))
+
+    def test_leading_word_survives_the_next_key_and_serves_the_cut(self):
+        self.service.step(request(1, code="womenj", context="", words=()))
+        self.background.allowed.clear()
+        self.service.prefix(f"P 1 {encode('我们')}".encode())
+        self.assertTrue(self.background.started.wait(3))
+        self.service.step(request(2, code="womenji", context="", words=()))
+        self.service.prefix(f"P 2 {encode('我们')}".encode())
+        self.service.prefix(f"P 1 {encode('旧')}".encode())  # stale frame
+        replies = []
+        self.preview(2, "我们机", replies.append)
+        self.prepare("我们")
+        self.service.step(request(3, attempt=2, context="我们"))
+        self.background.allowed.set()
+        self.settle()
+        self.assertEqual(["我们"], self.background.contexts)
+        self.assertEqual([], replies)
+        self.assertEqual(1, self.service.step(request(4, attempt=2, context="我们")))
+        self.service.step(request(5, attempt=3, context="我们", session=2))
+        self.settle()
+        self.assertEqual(["我们", "我们"], self.background.contexts)
+
+    def test_prefix_and_preview_validate_their_input(self):
+        self.service.step(request(1, context=""))
+        self.preview(1, "其他", lambda serial: None)
+        self.assertIsNone(self.service._preview)
+        for word in ("a", "好" * 5):
+            with self.assertRaises(ValueError):
+                self.service.prefix(f"P 1 {encode(word)}".encode())
+        self.assertIsNone(self.service._prefix)
+
+    def test_reader_notifies_only_the_inherited_pipe_and_drops_a_busy_notice(self):
+        with mock.patch.object(os, "write", return_value=8) as write:
+            scorer.notify_ready(0)
+            scorer.notify_ready(37)
+            self.assertEqual(write.call_args_list, [
+                mock.call(3, bytes(8)), mock.call(3, (37).to_bytes(8, sys.byteorder))])
+            write.side_effect = BlockingIOError
+            scorer.notify_ready(38)
+            self.assertEqual(3, write.call_count)
+
+    def test_current_read_is_not_replaced_by_an_incomplete_prefix(self):
+        self.background.allowed.clear()
+        self.service.step(request(1, code="go", context="去", words=()))
+        self.assertTrue(self.background.started.wait(3))
+        self.service.prefix(f"P 1 {encode('公')}".encode())
+        self.service.step(request(2, code="gongyuan", context="去"))
+        self.background.allowed.set()
+        self.settle()
+        self.assertEqual(1, self.service.step(request(3, context="去")))
+        self.assertEqual("去", self.background.contexts[0])
+
+    def test_superseding_a_projection_interrupts_the_model(self):
+        started, release = threading.Event(), threading.Event()
+        retired = []
+
+        def read(context, *, cancelled):
+            if context == "旧":
+                started.set()
+                release.wait(5)
+                retired.append(cancelled())
+                return None if retired[-1] else context
+            return context
+
+        self.background.read = read
+        self.service.step(request(1, context="", words=()))
+        notices = []
+        self.preview(1, "旧", notices.append)
+        self.assertTrue(started.wait(3))
+        self.service.step(request(2, attempt=2, context="新"))
+        release.set()
+        self.settle()
+        self.assertEqual([True], retired)
+        self.assertEqual([], notices)
+        self.assertEqual(1, self.service.step(request(3, attempt=2, context="新")))
+
+    def test_adopting_a_read_keeps_the_same_model_call(self):
+        started, release = threading.Event(), threading.Event()
+        retired = []
+
+        def read(context, *, cancelled):
+            started.set()
+            release.wait(5)
+            retired.append(cancelled())
+            return context
+
+        self.background.read = read
+        self.service.step(request(1, context="", words=()))
+        self.preview(1, "我们", lambda serial: None)
+        self.assertTrue(started.wait(3))
+        self.prepare("我们")
+        self.service.step(request(2, attempt=2, context="我们"))
+        release.set()
+        self.settle()
+        self.assertEqual([False], retired)
+
+    def test_primary_can_finish_before_the_rival(self):
+        rival, release, ready = threading.Event(), threading.Event(), threading.Event()
+        read = self.background.read
+
+        def delayed(context, *, cancelled=None):
+            if context == "公元":
+                rival.set()
+                release.wait(5)
+            return read(context)
+
+        self.background.read = delayed
+        self.service.step(request(1, context=""))
+        self.preview(1, "公园", lambda serial: ready.set())
+        try:
+            self.assertTrue(rival.wait(3))
+            self.assertTrue(ready.is_set())
+            self.prepare("公园")
+            self.assertEqual(1, self.service.step(request(2, attempt=2, context="公园")))
+        finally:
+            release.set()
+
+    def test_short_choices_can_use_a_stronger_context(self):
+        self.background.scores = lambda state, words: (0., 2.8)
+        self.service.step(request(1, words=()))
+        self.settle()
+        self.assertEqual(1, self.service.step(request(2, code="li", words=("里", "力"))))
+        self.assertEqual(0, self.service.step(request(3)))
+
+    def test_a_manual_override_uses_the_projected_rival(self):
+        self.service.step(request(1, context="", code="li", words=("里", "力", "离")))
+        done = threading.Event()
+        self.preview(1, "里", lambda serial: done.set())
+        self.assertTrue(done.wait(3))
+        self.prepare("力")
+        self.settle()
+        self.assertEqual(1, self.service.step(request(
+            2, attempt=2, context="力", previous=1, rank=1)))
+        self.assertEqual(["里", "力"], self.background.contexts)
+        self.assertEqual(("力",), self.service._history._choices.choices("li"))
+
+    def test_a_new_key_cancels_the_rest_of_a_batch(self):
+        self.service.step(request(1, context="", code="li", words=("里", "力")))
+        self.background.allowed.clear()
+        replies = []
+        self.preview(1, "里", replies.append)
+        self.assertTrue(self.background.started.wait(3))
+        self.service.step(request(2, context="", code="lian", words=("连", "脸")))
+        self.background.allowed.set()
+        self.service.step(request(3, attempt=2, context="连"))
+        self.settle()
+        self.assertEqual([], replies)
+        self.assertEqual(["里", "连"], self.background.contexts)
+
+    def test_completed_preview_serves_the_next_attempt_without_a_second_read(self):
+        done = threading.Event()
+        replies = []
+        self.service.step(request(1))
+        self.settle()
+
+        def notice(serial):
+            replies.append(serial)
+            done.set()
+
+        self.preview(1, "公园", notice)
+        self.assertTrue(done.wait(3))
+        self.assertEqual([1], replies)
+        self.assertEqual(1, self.service.serial)
+        self.assertEqual((), self.service._history._choices.choices("gongyuan"))
+        self.prepare("去公园")
+        self.assertEqual(1, self.service.step(request(2, attempt=2, context="去公园")))
+        self.assertEqual(["去", "去公园"], self.background.contexts[:2])
+        self.assertEqual(1, self.background.contexts.count("去公园"))
+        self.assertEqual((), self.service._history._choices.choices("gongyuan"))
+
+    def test_typing_on_preserves_the_active_read_and_drops_the_old_preview(self):
+        self.service.step(request(1, code="gong"))
+        self.settle()
+        self.background.started.clear()
+        self.background.allowed.clear()
+        replies = []
+        self.preview(1, "公园", replies.append)
+        self.assertTrue(self.background.started.wait(3))
+        self.assertEqual(1, self.service.step(request(2)))
+        self.preview(1, "公园", replies.append)  # superseded serial
+        self.assertIsNone(self.service._preview)
+        self.background.allowed.set()
+        self.service.step(request(3, attempt=2, context="去过"))
+        self.settle()
+        self.assertEqual([], replies)
+        self.assertEqual(["去", "去公园", "去过"], self.background.contexts)
+
+    def test_manual_confirmation_can_adopt_an_inflight_preview(self):
+        self.service.step(request(1, context=""))
+        self.background.allowed.clear()
+        replies = []
+        self.preview(1, "公园", replies.append)
+        self.assertTrue(self.background.started.wait(3))
+        self.prepare("公园")
+        self.service.step(request(2, attempt=2, context="公园", previous=1, rank=1))
+        self.background.allowed.set()
+        self.settle()
+        self.assertEqual([], replies)
+        self.assertEqual(["公园"], self.background.contexts)
+        self.assertEqual(("公园",), self.service._history._choices.choices("gongyuan"))
+
+    def test_preview_never_replaces_a_different_commit_or_crosses_sessions(self):
+        self.service.step(request(1, context=""))
+        done = threading.Event()
+        self.preview(1, "公园", lambda serial: done.set())
+        self.assertTrue(done.wait(3))
+        self.prepare("公元")
+        self.settle()
+        self.service.step(request(2, attempt=2, context="公元", session=2))
+        self.settle()
+        self.assertEqual(["公园", "公元", "公元"], self.background.contexts)
+        self.service._seen -= scorer.SESSION_PAUSE + 1
+        self.preview(2, "公园", lambda serial: None)
+        self.assertIsNone(self.service._preview)
+        for word in ("abc", "好" * 9, "去\n"):
+            with self.assertRaises(ValueError):
+                self.preview(2, word, lambda serial: None)
+
+    def test_likely_continuation_gets_no_forecast(self):
+        profile = ContextModel(100, (-2.,) + (0.,) * (len(STOP_NAMES) - 1),
+                               (0.,) * len(RANK_NAMES))
+        self.service._profile = profile
+        self.service.step(request(1, context=""))
+        self.preview(1, "公园", lambda serial: None)
+        self.assertIsNone(self.service._preview)
+        self.assertEqual([], self.background.contexts)
+
+    def test_preparation_readies_the_first_frame_and_preserves_feedback(self):
+        self.service.step(request(1, context=""))
+        self.prepare("公园")
+        self.settle()
+        history = self.service._history._choices
+        self.assertEqual((1, 1), (self.service.serial, self.service._attempt))
+        self.assertEqual((), history.choices("gongyuan"))
+        self.assertEqual(1, self.service.step(request(
+            2, attempt=2, context="公园", previous=1, rank=1)))
+        self.assertEqual(("公园",), history.choices("gongyuan"))
+        self.assertEqual(["公园"], self.background.contexts)
+        # A later attempt with the same context may not reuse the preparation.
+        self.service.step(request(3, attempt=3, context="公园"))
+        self.settle()
+        self.assertEqual(["公园", "公园"], self.background.contexts)
+
+    def test_keeps_the_inflight_read_without_waiting(self):
+        self.service.step(request(1, context=""))
+        self.background.allowed.clear()
+        self.prepare("去")
+        self.assertTrue(self.background.started.wait(3))
+        self.assertEqual(0, self.service.step(request(2, attempt=2)))
+        self.background.allowed.set()
+        self.settle()
+        self.assertEqual(1, self.service.step(request(3, attempt=2)))
+        self.assertEqual(["去"], self.background.contexts)
+
+    def test_rejects_stale_preparation_after_undo_session_change_or_pause(self):
+        self.service.step(request(1, context="", code="li", words=("里", "力")))
+        self.prepare("里")
+        self.settle()
+        self.service.step(request(2, attempt=2, context="", previous=1, rank=0, undo=1))
+        self.assertEqual(("li", "里"), self.service._undone)
+        self.prepare("公园")
+        self.settle()
+        self.service.step(request(3, attempt=3, context="去"))
+        self.settle()
+        self.prepare("去过")
+        self.settle()
+        self.service.step(request(4, attempt=4, context="去过", session=2))
+        self.settle()
+        self.prepare("今天", session=2)
+        self.settle()
+        self.service._seen -= scorer.SESSION_PAUSE + 1
+        self.service.step(request(5, attempt=5, context="今天", session=2))
+        self.settle()
+        self.assertEqual(["里", "公园", "去", "去过", "去过", "今天", "今天"],
+                         self.background.contexts)
+
+    def test_preparation_cannot_create_or_extend_a_session(self):
+        self.prepare("去")
+        self.assertIsNone(self.service._prepared)
+        self.service.step(request(1, context=""))
+        self.prepare("去", session=2)
+        self.assertIsNone(self.service._prepared)
+        self.service._seen -= scorer.SESSION_PAUSE + 1
+        self.prepare("去")
+        self.assertIsNone(self.service._prepared)
+        for text in ("", "去" * 65, "去\n"):
+            with self.assertRaises(ValueError):
+                self.prepare(text)
+
+    def test_reads_both_lines_in_a_single_write_and_bounds_each_row(self):
+        def rows(data):
+            read_fd, write_fd = os.pipe()
+            self.addCleanup(os.close, read_fd)
+            with os.fdopen(write_fd, "wb") as output:
+                output.write(data)
+            return list(scorer.requests(read_fd))
+
+        hint = b"W 1 e58ebb\n"
+        self.assertEqual([hint, request(1)], rows(hint + request(1)))
+        self.assertEqual([hint, b"x" * (scorer.MAX_ROW - 1) + b"\n"],
+                         rows(hint + b"x" * (scorer.MAX_ROW - 1) + b"\n"))
+        for data in (hint + b"bad", b"x" * scorer.MAX_ROW + b"\n"):
+            with self.assertRaises(ValueError):
+                rows(data)
 
     def test_uses_the_context_only_after_it_was_read(self):
         self.background.allowed.clear()

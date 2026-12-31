@@ -11,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "choice"))
 
-from background import Kernel  # noqa: E402
+from background import BackgroundModel, Kernel  # noqa: E402
 
 
 def supported():
@@ -20,6 +20,15 @@ def supported():
     names = ("hw.optional.arm.FEAT_SME", "hw.optional.arm.FEAT_BF16")
     result = subprocess.run(["/usr/sbin/sysctl", "-n", *names], capture_output=True, text=True)
     return result.stdout.split() == ["1", "1"]
+
+
+class CancellationTest(unittest.TestCase):
+    def test_cancelled_read_never_starts_another_layer(self):
+        model = BackgroundModel.__new__(BackgroundModel)
+        model._layers = [object()]  # A layer access would fail the test.
+        model._encode = lambda text: [1]
+        model._embed = lambda ids: np.zeros((1, 1024), np.float32)
+        self.assertIsNone(model.read("上文", cancelled=lambda: True))
 
 
 class PackTest(unittest.TestCase):

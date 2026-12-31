@@ -60,7 +60,8 @@ class RollingCommitTest : public ::testing::Test {
         });
     context()->set_option("zh_hans", true);
     uses_ = {{"我们", {9, 0}}, {"今天", {9, 0}}, {"晚上", {9, 0}}};
-    Make({});
+    // The original history-based policy remains available to tuned schemas.
+    Make({{"rolling_commit/min_uses", "3"}});
   }
 
   void TearDown() override {
@@ -149,6 +150,84 @@ class RollingCommitTest : public ::testing::Test {
   vector<string> announced_;
   int notified_ = 0;
 };
+
+TEST_F(RollingCommitTest, StableFirstCandidateWorksWithNoPriorChoices) {
+  Make({});
+  uses_.clear();
+  TypeOn(3);
+  EXPECT_TRUE(committed_.empty());
+  Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", "wans"}});
+  Press('h');
+  EXPECT_EQ((vector<string>{"我们"}), committed_);
+  EXPECT_EQ("jintianwans", context()->input());
+  EXPECT_EQ(0, notified_);
+}
+
+TEST_F(RollingCommitTest, StrongerHistoryAcceleratesButNeverVetoesTheFirst) {
+  Make({});
+  uses_["我们"] = {1, 5};
+  TypeOn(4);
+  EXPECT_TRUE(committed_.empty());
+  EXPECT_EQ((vector<string>{"women"}), codes_);
+  Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", "wansh"}});
+  Press('a');
+  EXPECT_EQ((vector<string>{"我们"}), committed_);
+  context()->Clear();
+  committed_.clear();
+  uses_["我们"] = {3, 1};
+  for (int i = 2; i <= 3; ++i) {
+    Show({{"我们", "women"}, {"今天", string("jintian").substr(0, i)}});
+    Press('q');
+  }
+  EXPECT_EQ((vector<string>{"我们"}), committed_);
+}
+
+TEST_F(RollingCommitTest, AColdDictionaryAndNoLookupStillAllowTypingOn) {
+  Make({});
+  processor_->set_lookup({});
+  TypeOn(4);
+  EXPECT_EQ((vector<string>{"我们"}), committed_);
+}
+
+TEST_F(RollingCommitTest, FirstCandidateRequiresFullSpellingAndALookahead) {
+  Make({});
+  for (int i = 1; i <= 5; ++i) {
+    Show({{"我们", "wm", false}, {"今天", string("jintian").substr(0, i)}});
+    Press('a');
+  }
+  uses_["我"] = {5, 0};
+  for (int i = 1; i <= 3; ++i) {
+    Show({{"我", "wo"}, {"今", string("jin").substr(0, i)}});
+    Press('a');
+  }
+  EXPECT_TRUE(committed_.empty());
+  Show({{"我", "wo"}, {"今天", "jint"}});
+  Press('a');
+  EXPECT_TRUE(committed_.empty());
+  uses_["想"] = {5, 0};
+  for (int i = 1; i <= 2; ++i) {
+    Show({{"我", "wo"}, {"想", "xiang"}, {"今天", string("jintian").substr(0, i)}});
+    Press('a');
+  }
+  EXPECT_EQ((vector<string>{"我想"}), committed_);
+  EXPECT_EQ("ji", context()->input());
+}
+
+TEST_F(RollingCommitTest, KeepsACompletePairOnBothSidesByDefault) {
+  Make({});
+  TypeOn(3);
+  ASSERT_EQ((vector<string>{"我们"}), committed_);
+  EXPECT_EQ("jintianwa", context()->input());
+  committed_.clear();
+  for (int i = 1; i <= 5; ++i) {
+    Show({{"今天", "jintian"}, {"晚", string("wanshang").substr(0, i)}});
+    Press('a');
+  }
+  EXPECT_TRUE(committed_.empty());
+  Make({{"rolling_commit/min_characters", "1"}});
+  TypeOn(3);
+  EXPECT_EQ((vector<string>{"我们今天"}), committed_);
+}
 
 TEST_F(RollingCommitTest, SendsASettledWordAndKeepsTheRest) {
   TypeOn(2);
@@ -471,6 +550,8 @@ TEST_F(RollingCommitTest, ReadsItsThresholds) {
 // only the words below. The fixture never opens a deployed user directory.
 class RollingCommitEngineTest : public ::testing::Test {
  protected:
+  virtual bool require_history() const { return true; }
+
   void SetUp() override {
     char path[] = "/tmp/rolling-commit-XXXXXX";
     ASSERT_NE(nullptr, mkdtemp(path));
@@ -494,12 +575,15 @@ translator:
   dictionary: rolling
 rolling_commit:
   enabled: true
-)";
+)" << (require_history() ? "  min_uses: 3\n" : "");
     std::ofstream(root_ + "/rolling.dict.yaml")
         << "---\nname: rolling\nversion: '1.0'\nsort: original\n...\n"
         << "我们\two men\t100\n今天\tjin tian\t100\n晚上\twan shang\t100\n"
         << "开发\tkai fa\t100\n年轻\tnian qing\t100\n饭\tfan\t100\n"
         << "必须\tbi xu\t100\n安排\tan pai\t100\n选\txuan\t100\n"
+        << "先\txian\t100\n香\txiang\t100\n"
+        << "我\two\t100\n优先\tyou xian\t100\n邮箱\tyou xiang\t100\n"
+        << "春夏秋冬\tchun xia qiu dong\t500\n"
         << "晚\twan\t1\n瓦\twa\t1\n";
     api_ = rime_get_api();
     ASSERT_NE(nullptr, api_);
@@ -547,6 +631,215 @@ rolling_commit:
   RimeApi* api_ = nullptr;
   RimeSessionId id_ = 0;
 };
+
+class RollingCommitFirstTest : public RollingCommitEngineTest {
+ protected:
+  bool require_history() const override { return false; }
+
+  string Ticket(const char* name = "rolling_commit_offer") {
+    char ticket[64] = {};
+    if (!api_->get_property(id_, name, ticket, sizeof(ticket)))
+      return "";
+    return ticket;
+  }
+
+  string Deliver(const string& ticket) {
+    api_->set_property(id_, "rolling_commit_finish", ticket.c_str());
+    RIME_STRUCT(RimeCommit, commit);
+    if (!api_->get_commit(id_, &commit))
+      return "";
+    string sent = commit.text;
+    api_->free_commit(&commit);
+    return sent;
+  }
+
+  string Finish(const string& ticket) {
+    api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+    EXPECT_EQ("", Deliver(ticket)) << "no commit before the reader finishes";
+    api_->set_property(id_, "rolling_commit_project", ticket.c_str());
+    api_->set_property(id_, "rolling_commit_result", ticket.c_str());
+    return Deliver(ticket);
+  }
+};
+
+TEST_F(RollingCommitFirstTest, TypesAWayThroughTheLastWordWithoutASpace) {
+  EXPECT_EQ("我们今天", Type("womenjintianwanshang"));
+  ASSERT_STREQ("wanshang", api_->get_input(id_));
+  const string ticket = Ticket();
+  ASSERT_EQ(0u, ticket.find("1 "));
+  EXPECT_EQ("晚上", Finish(ticket));
+  EXPECT_STREQ("", api_->get_input(id_));
+  EXPECT_EQ("", Finish(ticket));
+}
+
+TEST_F(RollingCommitFirstTest, FinishesOnlyAnExactCompletePhraseOrSentence) {
+  EXPECT_EQ("", Type("women"));
+  EXPECT_EQ("我们", Finish(Ticket()));
+  EXPECT_EQ("", Type("jin"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_STREQ("jin", api_->get_input(id_));
+  api_->clear_composition(id_);
+  EXPECT_EQ("", Type("wm"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_STREQ("wm", api_->get_input(id_));
+  api_->clear_composition(id_);
+  EXPECT_EQ("", Type("wmjintian"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_STREQ("wmjintian", api_->get_input(id_));
+}
+
+TEST_F(RollingCommitFirstTest, ChecksEverySyllableOfALongDictionaryPhrase) {
+  EXPECT_EQ("", Type("chunxiaqiud"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_STREQ("chunxiaqiud", api_->get_input(id_));
+  EXPECT_EQ("", Type("ong"));
+  EXPECT_EQ("春夏秋冬", Finish(Ticket()));
+  EXPECT_EQ("春夏秋冬", Type("chunxiaqiudongwanshang"));
+  EXPECT_EQ("晚上", Finish(Ticket()));
+}
+
+TEST_F(RollingCommitFirstTest, AStandaloneCharacterStaysEditable) {
+  EXPECT_EQ("", Type("xian"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_EQ("", Type("g"));
+  EXPECT_EQ("", Finish(Ticket()));
+  EXPECT_STREQ("xiang", api_->get_input(id_));
+  EXPECT_EQ("香", Type(" "));
+}
+
+TEST_F(RollingCommitFirstTest, DistinguishesOpenSyllablesFromAClosedSpelling) {
+  EXPECT_EQ("", Type("youxian"));
+  const string first = Ticket();
+  ASSERT_FALSE(first.empty());
+  api_->set_property(id_, "rolling_commit_request", first.c_str());
+  EXPECT_EQ(first, Ticket("rolling_commit_open"));
+  EXPECT_NE(first, Ticket("rolling_commit_check"));
+  api_->set_property(id_, "rolling_commit_result", first.c_str());
+  EXPECT_EQ("", Deliver(first)) << "a result before capturing the mark";
+  api_->set_property(id_, "rolling_commit_project", first.c_str());
+  EXPECT_EQ("", Type("g"));
+  api_->set_property(id_, "rolling_commit_result", first.c_str());
+  EXPECT_EQ("", Deliver(first)) << "the g superseded xian";
+  EXPECT_STREQ("youxiang", api_->get_input(id_));
+  const string last = Ticket();
+  api_->set_property(id_, "rolling_commit_request", last.c_str());
+  EXPECT_EQ(last, Ticket("rolling_commit_check"));
+  EXPECT_NE(last, Ticket("rolling_commit_open"));
+  EXPECT_EQ("邮箱", Finish(last));
+}
+
+TEST_F(RollingCommitFirstTest, RefinementNeedsItsOwnMatchingResult) {
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  ASSERT_EQ(ticket, Ticket("rolling_commit_open"));
+  api_->set_property(id_, "rolling_commit_project", ticket.c_str());
+  api_->set_property(id_, "rolling_commit_refined_result", ticket.c_str());
+  EXPECT_EQ("", Deliver(ticket)) << "no primary result yet";
+  api_->set_property(id_, "rolling_commit_result", ticket.c_str());
+  api_->set_property(id_, "rolling_commit_refine", ticket.c_str());
+  EXPECT_EQ("", Deliver(ticket)) << "the primary result was early";
+  api_->set_property(id_, "rolling_commit_refined_result", "1 0");
+  EXPECT_EQ("", Deliver(ticket));
+  api_->set_property(id_, "rolling_commit_refined_result", ticket.c_str());
+  EXPECT_EQ("优先", Deliver(ticket));
+  api_->set_property(id_, "rolling_commit_refined_result", ticket.c_str());
+  EXPECT_EQ("", Deliver(ticket));
+  EXPECT_STREQ("", api_->get_input(id_));
+}
+
+TEST_F(RollingCommitFirstTest, TheNextLetterInvalidatesBothResults) {
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  api_->set_property(id_, "rolling_commit_project", ticket.c_str());
+  api_->set_property(id_, "rolling_commit_result", ticket.c_str());
+  api_->set_property(id_, "rolling_commit_refine", ticket.c_str());
+  EXPECT_EQ("", Type("g"));
+  api_->set_property(id_, "rolling_commit_refined_result", ticket.c_str());
+  EXPECT_EQ("", Deliver(ticket));
+  EXPECT_STREQ("youxiang", api_->get_input(id_));
+  EXPECT_EQ("邮箱", Finish(Ticket()));
+}
+
+TEST_F(RollingCommitFirstTest, APersonalWordCanStillGrowOneMoreLetter) {
+  for (int i = 0; i < 3; ++i)
+    EXPECT_EQ("优先", Type("youxian "));
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
+  EXPECT_EQ("", Type("g"));
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_EQ("邮箱", Finish(Ticket()));
+}
+
+TEST_F(RollingCommitFirstTest, CommonContinuationDoesNotVetoAWholeSentence) {
+  for (int i = 0; i < 3; ++i)
+    EXPECT_EQ("邮箱", Type("youxiang "));
+  EXPECT_EQ("", Type("woyouxian"));
+  const string ticket = Ticket();
+  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
+  EXPECT_EQ("我优先", Finish(ticket));
+}
+
+TEST_F(RollingCommitFirstTest, APersonalContinuationStaysEditable) {
+  for (int i = 0; i < 3; ++i)
+    EXPECT_EQ("邮箱", Type("youxiang "));
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_NE(ticket, Ticket("rolling_commit_open"));
+  EXPECT_NE(ticket, Ticket("rolling_commit_check"));
+  EXPECT_STREQ("youxian", api_->get_input(id_));
+  EXPECT_EQ("邮箱", Type("g "));
+}
+
+TEST_F(RollingCommitFirstTest, SelectionAndCancellationRetireOutstandingReads) {
+  for (const auto& action : {" ", ""}) {
+    EXPECT_EQ("", Type("women"));
+    const string ticket = Ticket();
+    api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+    api_->set_property(id_, "rolling_commit_project", ticket.c_str());
+    if (*action)
+      EXPECT_EQ("我们", Type(action));
+    else
+      api_->clear_composition(id_);
+    api_->set_property(id_, "rolling_commit_result", ticket.c_str());
+    EXPECT_EQ("", Deliver(ticket));
+    EXPECT_STREQ("", api_->get_input(id_));
+  }
+}
+
+TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
+  EXPECT_EQ("", Type("women"));
+  const string first = Ticket();
+  ASSERT_FALSE(first.empty());
+  api_->clear_composition(id_);
+  EXPECT_EQ("", Type("women"));
+  const string second = Ticket();
+  EXPECT_NE(first, second);
+  EXPECT_EQ("", Finish(first));
+  EXPECT_STREQ("women", api_->get_input(id_));
+  api_->set_property(id_, "client_app", "another");
+  EXPECT_EQ("", Finish(second));
+  EXPECT_STREQ("women", api_->get_input(id_));
+  api_->clear_composition(id_);
+  EXPECT_EQ("", Type("women"));
+  const string third = Ticket();
+  api_->set_option(id_, "rolling_commit_off", True);
+  api_->set_option(id_, "rolling_commit_off", False);
+  EXPECT_EQ("", Finish(third));
+  EXPECT_STREQ("women", api_->get_input(id_));
+  EXPECT_EQ("我们", Type(" "));
+  EXPECT_EQ("", Finish(third));
+  EXPECT_EQ("", Type("women"));
+  const string last = Ticket();
+  api_->process_key(id_, XK_BackSpace, 0);
+  EXPECT_EQ("", Finish(last));
+  EXPECT_STREQ("wome", api_->get_input(id_));
+}
 
 TEST_F(RollingCommitEngineTest, KeepsTheTriggerKeyAndCommitsTheSuffixOnce) {
   const string keys = "womenjintianwanshang";

@@ -16,8 +16,9 @@ default, and installing the plugin doesn't start it.
 | `eval/choice_*.py`, `eval/keystroke_model.py` | The policy, its features and the small foreground model. |
 
 The filter is compiled with the plugin, so it always matches the engine it is loaded into. The
-process announces a protocol version, and the filter ignores any other version. A plugin and a
-runtime from different versions therefore leave the engine's order: change and restore them together.
+process announces `READY 3` for queries only or `READY 4` for queries and optional forecasts.
+An unsupported version leaves the engine order unchanged. Restore the old runtime together
+with an older plugin that cannot read version 4.
 
 ## Behavior
 
@@ -25,8 +26,8 @@ runtime from different versions therefore leave the engine's order: change and r
   lowercase letters with the caret at the end.
 - A frame has 15 ms. While the process is loading, late or gone, the engine's order stays. The
   key path never waits for the process to start.
-- The background model starts reading when a new word begins. Later keys of that word can use
-  the result. The foreground model runs only when the background result makes a move plausible.
+- The reader can start at the previous commit or during the previous composition. Later keys
+  can use the result. The foreground model runs only when a move looks plausible, or on a retry.
 - A move must be the only change to the order. It is refused when the words for the whole input
   don't visibly end within 256 candidates.
 - An edited composition gets no suggestion. What `rolling_commit` leaves of one counts as new.
@@ -35,9 +36,45 @@ runtime from different versions therefore leave the engine's order: change and r
   caret, such as an arrow, clears it. Squirrel doesn't pass on Command shortcuts or mouse clicks, so
   after a paste, an undo or a click in the same application the text can be out of date until one
   of the other rules clears it. That can only cost accuracy.
-- A move needs a margin of 1.5 over every other word.
+- An ordinary move needs a margin greater than 1.5 over every other word. When
+  the original first word is a single character, the reader uses a background
+  coefficient of 0.6 for that frame. It keeps 0.5 for longer first words and
+  immediate retries. The retry margin stays at 0.25.
 - Text sent by [`rolling_commit`](rolling-commit.md) counts as context. It is no evidence about the order.
 - The process exits after five idle minutes, and the next word starts it again.
+
+## Reading ahead
+
+The version 4 service uses one worker. Its first priority is the current context. Next
+comes one proposed cut, followed by possible next contexts. The following hints use
+the existing private socket, without a synchronous reply.
+
+| Hint | When the reader uses it |
+| --- | --- |
+| `W <session> <hex_context>` | After a short commit, adopt an exact match or read the actual preceding text. |
+| `P <serial> <hex_prefix>` | While composing a sentence, prepare for a possible cut of up to four characters. |
+| `F <serial> <hex_word>` | Read the displayed candidate, then the closest rival if available. The first read alone can signal readiness. |
+| `R <serial>` | After an early completion, also prepare the displayed word followed by a Chinese comma or full stop. |
+
+A complete first word must pass the usual spelling checks. A page with exact word
+candidates must also include the displayed word and reach a stopping probability of
+0.3 before the service accepts F. An F can cover a whole sentence even when the filter
+has no word to move. The latter case still requires the processor to verify every
+component and the frontend to verify the text client.
+
+Only the next matching attempt can adopt a preparation. A different context, session
+or expired history prevents reuse. Each new frame cancels the previous F and R work.
+The worker checks for cancellation between model layers. If the exact job
+is still needed after a commit, the model can finish the same call. Only a full
+result can satisfy the original job.
+None of the hints reports a choice or changes a displayed order.
+
+An inherited nonblocking pipe on descriptor 3 carries one native 64-bit unsigned
+integer per notice. Zero signals startup. A positive serial identifies a completed F.
+The high bit marks an R for that serial. Only the current frame can receive either
+notice, at most once each. A missing notice never commits text. The reader can finish
+a pending query after its ranking deadline, but a late promotion cannot change the
+shown word or authorize automatic acceptance of a different first choice.
 
 ## Privacy
 
