@@ -14,8 +14,9 @@ class Grammar;
 class UserDictionary;
 
 // Weighs a displayed conversion against every other reading of the same
-// letters: other homophones, other word boundaries, other syllable splits and
-// unfinished last syllables. It uses the engine's own dictionaries and grammar.
+// letters: other homophones, other word boundaries and other syllable splits.
+// It uses the engine's own dictionaries and grammar, with one word of context.
+// What the letters could become with more typing is for the caller to cover.
 // See docs/rolling-commit.md.
 class ConversionMargin {
  public:

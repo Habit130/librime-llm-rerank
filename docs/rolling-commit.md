@@ -84,11 +84,15 @@ A stable first candidate can still be wrong. The letters of 去附近 begin with
 屈服, and most spellings have homophones. Two things have to agree before text goes.
 
 1. **The margin.** `ConversionMargin` reads the same letters in every way the engine's
-   dictionaries and grammar allow: other homophones, other word boundaries, other syllable
-   splits and unfinished last syllables. It adds up the weight of the readings that keep
+   dictionaries and grammar allow: other homophones, other word boundaries and other
+   syllable splits. It adds up the weight of the readings that keep
    the displayed text up to a cut and of those that don't. The log odds between the two
    must exceed `min_margin`. Each new letter is fresh evidence, so a word can become
    certain later. This needs no model and runs only when the other conditions hold.
+   It approximates the engine's own ranking: the grammar sees one preceding word, and
+   nothing from before the composition. It can't see letters that haven't been typed. When
+   the last syllable is complete, a longer one (xian, xiang) doesn't count as another
+   reading. The lookahead covers that for leading words, and the pause for the last word.
 2. **The record.** The user has chosen the word for this spelling before, and everything
    else for it at most half as often. The dictionary's general frequencies alone are wrong
    too often. A single character needs fifty uses, because the context decides between its

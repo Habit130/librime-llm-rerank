@@ -840,6 +840,19 @@ TEST_F(RollingCommitFirstTest, ARivalWithTheSameSpellingHoldsTheLastWord) {
   EXPECT_STREQ("youxian", api_->get_input(id_));
 }
 
+// The record allows 优先, with twice as many uses as 有限. Only the margin
+// between the two readings can hold it back.
+TEST_F(RollingCommitFirstTest, AFamiliarWordStillNeedsTheMargin) {
+  Choose({"jintian", "wanshang"});
+  Choose({"youxian"}, 4);
+  for (int i = 0; i < 2; ++i)
+    EXPECT_EQ("有限", Type("youxian2"));
+  EXPECT_EQ("", Type("youxian"));
+  EXPECT_FALSE(Offers(Ticket()));
+  EXPECT_EQ("", Type("jintianwanshang"));
+  EXPECT_EQ("优先今天晚上", Type(" "));
+}
+
 TEST_F(RollingCommitFirstTest, MeasuresEveryOtherReading) {
   Schema schema("luna_pinyin");
   const rime::Ticket source(&schema, "translator");
@@ -994,6 +1007,14 @@ TEST_F(RollingCommitBoundaryTest, HomophonesShareOneSpellingBoundary) {
   const string ticket = Ticket();
   ASSERT_TRUE(Offers(ticket));
   EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
+}
+
+TEST_F(RollingCommitBoundaryTest, WithoutTheMarginTheRecordAloneLetsItGo) {
+  Choose({"jintian", "wanshang"});
+  Choose({"youxian"}, 4);
+  for (int i = 0; i < 2; ++i)
+    EXPECT_EQ("有限", Type("youxian2"));
+  EXPECT_EQ("优先今天", Type("youxianjintianwanshang"));
 }
 
 TEST_F(RollingCommitBoundaryTest, CommonContinuationDoesNotVetoAWholeSentence) {
