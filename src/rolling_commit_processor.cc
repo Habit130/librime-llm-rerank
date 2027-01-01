@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 #include <rime/algo/syllabifier.h>
 #include <rime/candidate.h>
@@ -17,12 +18,14 @@
 #include <rime/dict/table.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/engine.h>
+#include <rime/gear/grammar.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
 #include <rime/menu.h>
 #include <rime/schema.h>
 #include <rime/ticket.h>
 
+#include "conversion_margin.h"
 #include "input_archive_session.h"
 #include "rerank_plan.h"
 
@@ -53,6 +56,9 @@ bool ArchivesInput(Config* config) {
 
 // Require at least twenty uses for each use of a competing word.
 constexpr int kDominance = 20;
+// Beside a margin over every other reading, half as many uses of competing
+// words as of this one is the most that still counts as the user's own habit.
+constexpr int kFamiliarShare = 2;
 constexpr size_t kMaxInput = 100;
 std::atomic<uint64_t> next_ticket{0};
 
@@ -118,6 +124,7 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
   config->GetInt(name_space_ + "/stable_keys", &stable_keys_);
   config->GetInt(name_space_ + "/characters_ahead", &characters_ahead_);
   config->GetBool(name_space_ + "/finish_word", &finish_word_);
+  config->GetDouble(name_space_ + "/min_margin", &min_margin_);
   min_characters_ = std::max(min_characters_, 1);
   stable_keys_ = std::max(stable_keys_, 1);
   characters_ahead_ = std::max(characters_ahead_, 1);
@@ -156,6 +163,13 @@ RollingCommitProcessor::RollingCommitProcessor(const Ticket& ticket)
     lookup_ = [this](const string& code, const string& word,
                      const string& suffix) {
       return LookUp(code, word, suffix);
+    };
+    if (auto component = Grammar::Require("grammar"))
+      grammar_.reset(component->Create(config));
+    margin_ = std::make_unique<ConversionMargin>(
+        dictionary_.get(), user_dictionary_.get(), grammar_.get());
+    margins_ = [this](const string& input, const vector<string>& words) {
+      return margin_->Measure(input, words);
     };
   }
 }
@@ -327,6 +341,39 @@ string RollingCommitProcessor::OfferedText(Context* ctx, string* prefix) const {
   return characters >= minimum ? text : string{};
 }
 
+// Whether the user has chosen this word for its spelling, clearly more often
+// than anything else. Single characters have many homophones, and the context
+// decides between them, so they need a long record.
+bool RollingCommitProcessor::Familiar(const string& input,
+                                      size_t start,
+                                      const Word& word) const {
+  if (!lookup_)
+    return false;
+  const auto use = lookup_(input.substr(start, word.end - start), word.entry,
+                           input.substr(word.end));
+  return use.chosen >= (word.characters == 1 ? min_single_uses_ : 1) &&
+         use.others <= use.chosen / kFamiliarShare;
+}
+
+// The whole displayed text can go without the user looking at it.
+bool RollingCommitProcessor::Certain(Context* ctx) const {
+  vector<Word> words;
+  if (!margins_ || !ReadWords(ctx, &words, true))
+    return false;
+  const string& input = ctx->input();
+  size_t start = 0;
+  vector<string> entries;
+  for (const auto& word : words) {
+    if (!word.full_spelling || !Familiar(input, start, word))
+      return false;
+    start = word.end;
+    entries.push_back(word.entry);
+  }
+  // The last value covers the whole text and is the smallest.
+  const auto margins = margins_(input, entries);
+  return margins.size() == words.size() && margins.back() > min_margin_;
+}
+
 // The frontend can render the menu or keep its first choice implicit.
 // The reader can decline it, and may finish after the next key supersedes it.
 void RollingCommitProcessor::Request(Context* ctx) {
@@ -344,7 +391,8 @@ void RollingCommitProcessor::Request(Context* ctx) {
   if (text.empty())
     return;
   const auto boundary = ClassifyBoundary(ctx);
-  if (boundary == Boundary::kContinue)
+  // Without an answer the frontend shows the choices when typing pauses.
+  if (boundary == Boundary::kContinue || !Certain(ctx))
     return;
   requested_text_ = text;
   ctx->set_property(boundary == Boundary::kOpen ? "rolling_commit_open"
@@ -508,31 +556,35 @@ size_t RollingCommitProcessor::CountSettled(vector<Word>& words,
   const auto minimum = static_cast<size_t>(min_characters_);
   size_t start = 0;
   size_t count = 0;
+  vector<double> margins;
   for (auto& word : words) {
     const size_t rest = ahead - word.characters;
     // Keep a finishable suffix. Cutting two from a three-character
     // composition would otherwise strand its last character.
     if (rest < minimum)
       break;
-    // Single characters benefit from one more character of lookahead.
     const bool single = word.characters == 1;
+    // A longer record replaces the margin in history mode. There, single
+    // characters benefit from one more character of lookahead.
+    const size_t lookahead = static_cast<size_t>(characters_ahead_) *
+                             (single && require_history_ ? 2 : 1);
     if (!word.full_spelling || word.rejected || word.keys < stable_keys_ ||
-        rest < static_cast<size_t>(characters_ahead_) * (single ? 2 : 1))
+        rest < lookahead)
       break;
     if (!require_history_) {
-      // Trust a stable first candidate even in a new dictionary. A personal
-      // preference can move the cut earlier, never prevent it indefinitely.
-      if (word.extra_keys < 0) {
-        WordUse use;
-        if (lookup_)
-          use = lookup_(input.substr(start, word.end - start), word.entry,
-                        input.substr(word.end));
-        if (use.chosen >= min_uses_ && use.others <= (use.chosen - 1) / 2)
-          word.extra_keys = 0;
-        else
-          word.extra_keys = use.chosen < use.others ? 3 : 2;
+      // The record of a spelling doesn't change while the user types on, but
+      // each letter can make another reading of all of them more likely.
+      if (!Familiar(input, start, word)) {
+        word.rejected = true;
+        break;
       }
-      if (word.keys - stable_keys_ < word.extra_keys)
+      if (margins.empty() && margins_) {
+        vector<string> entries;
+        for (const auto& each : words)
+          entries.push_back(each.entry);
+        margins = margins_(input, entries);
+      }
+      if (margins.size() != words.size() || margins[count] <= min_margin_)
         break;
       ahead = rest;
       start = word.end;
@@ -602,8 +654,6 @@ ProcessResult RollingCommitProcessor::ProcessKeyEvent(
            words_[i].entry == words[i].entry &&
            words_[i].full_spelling == words[i].full_spelling;
     words[i].rejected = same && words_[i].rejected;
-    if (same)
-      words[i].extra_keys = words_[i].extra_keys;
     words[i].keys = same ? words_[i].keys + 1 : 1;
   }
   const size_t count = CountSettled(words, input);

@@ -12,6 +12,7 @@
 #include <rime/composition.h>
 #include <rime/config.h>
 #include <rime/context.h>
+#include <rime/dict/dictionary.h>
 #include <rime/engine.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
@@ -22,6 +23,7 @@
 #include <rime/ticket.h>
 #include <rime/translation.h>
 
+#include "conversion_margin.h"
 #include "rolling_commit_processor.h"
 
 using namespace rime;
@@ -89,6 +91,13 @@ class RollingCommitTest : public ::testing::Test {
           codes_.push_back(code);
           return uses_[word];
         });
+    processor_->set_margins(
+        [this](const string& input, const vector<string>& words) {
+          measured_.push_back(input);
+          vector<double> margins = margins_;
+          margins.resize(words.size(), margins.empty() ? 9 : margins.back());
+          return margins;
+        });
   }
 
   Context* context() { return engine_->context(); }
@@ -151,47 +160,93 @@ class RollingCommitTest : public ::testing::Test {
   std::unique_ptr<RollingCommitProcessor> processor_;
   std::map<string, WordUse> uses_;
   vector<string> codes_;
+  vector<double> margins_;  // By word. The last one repeats.
+  vector<string> measured_;
   vector<string> committed_;
   vector<string> announced_;
   int notified_ = 0;
 };
 
-TEST_F(RollingCommitTest, StableFirstCandidateWorksWithNoPriorChoices) {
+TEST_F(RollingCommitTest, OnePriorChoiceAndAClearMarginAreEnough) {
   Make({});
-  uses_.clear();
-  TypeOn(3);
-  EXPECT_TRUE(committed_.empty());
-  Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", "wans"}});
-  Press('h');
+  uses_["我们"] = {1, 0};
+  TypeOn(2);
   EXPECT_EQ((vector<string>{"我们"}), committed_);
-  EXPECT_EQ("jintianwans", context()->input());
+  EXPECT_EQ("jintianwa", context()->input());
   EXPECT_EQ(0, notified_);
 }
 
-TEST_F(RollingCommitTest, StrongerHistoryAcceleratesButNeverVetoesTheFirst) {
+TEST_F(RollingCommitTest, AWordNeverChosenStays) {
   Make({});
-  uses_["我们"] = {1, 5};
-  TypeOn(4);
+  uses_.clear();
+  TypeOn(8);
   EXPECT_TRUE(committed_.empty());
+  // The record can't change during the composition.
   EXPECT_EQ((vector<string>{"women"}), codes_);
-  Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", "wansh"}});
-  Press('a');
-  EXPECT_EQ((vector<string>{"我们"}), committed_);
+  EXPECT_TRUE(measured_.empty());
+}
+
+TEST_F(RollingCommitTest, CompetingChoicesHoldAWordBack) {
+  Make({});
+  uses_["我们"] = {3, 2};
+  TypeOn(8);
+  EXPECT_TRUE(committed_.empty());
   context()->Clear();
-  committed_.clear();
-  uses_["我们"] = {3, 1};
-  for (int i = 2; i <= 3; ++i) {
-    Show({{"我们", "women"}, {"今天", string("jintian").substr(0, i)}});
-    PressNext("jintian", i);
-  }
+  uses_["我们"] = {4, 2};
+  TypeOn(2);
   EXPECT_EQ((vector<string>{"我们"}), committed_);
 }
 
-TEST_F(RollingCommitTest, AColdDictionaryAndNoLookupStillAllowTypingOn) {
+TEST_F(RollingCommitTest, OtherReadingsHoldAWordBack) {
+  Make({});
+  margins_ = {3};
+  TypeOn(4);
+  EXPECT_TRUE(committed_.empty());
+  // Every letter is new evidence about the words before it.
+  EXPECT_LT(1u, measured_.size());
+  margins_ = {3.5};
+  Show({{"我们", "women"}, {"今天", "jintian"}, {"晚", "wansh"}});
+  Press('a');
+  EXPECT_EQ((vector<string>{"我们"}), committed_);
+}
+
+TEST_F(RollingCommitTest, SendsOnlyUpToTheLastClearCut) {
+  const vector<Piece> words = {
+      {"我们", "women"}, {"今天", "jintian"}, {"晚上", "wanshang"}};
+  for (const double second : {2., 9.}) {
+    Make({});
+    committed_.clear();
+    margins_ = {9, second, 1};
+    for (int i = 0; i < 2; ++i) {
+      auto shown = words;
+      shown.back().code = i ? "wanshang" : "wanshan";
+      Show(shown);
+      Press(i ? 'q' : 'g');
+    }
+    EXPECT_EQ((vector<string>{second < 3 ? "我们" : "我们今天"}), committed_);
+  }
+}
+
+TEST_F(RollingCommitTest, ReadsTheMargin) {
+  Make({{"rolling_commit/min_margin", "9.5"}});
+  TypeOn(8);
+  EXPECT_TRUE(committed_.empty());
+}
+
+TEST_F(RollingCommitTest, WithoutEvidenceNothingGoes) {
   Make({});
   processor_->set_lookup({});
-  TypeOn(4);
-  EXPECT_EQ((vector<string>{"我们"}), committed_);
+  TypeOn(8);
+  EXPECT_TRUE(committed_.empty());
+  Make({});
+  processor_->set_margins({});
+  TypeOn(8);
+  EXPECT_TRUE(committed_.empty());
+  Make({});
+  processor_->set_margins(
+      [](const string&, const vector<string>&) { return vector<double>{}; });
+  TypeOn(8);
+  EXPECT_TRUE(committed_.empty());
 }
 
 TEST_F(RollingCommitTest, FirstCandidateRequiresFullSpellingAndALookahead) {
@@ -200,20 +255,22 @@ TEST_F(RollingCommitTest, FirstCandidateRequiresFullSpellingAndALookahead) {
     Show({{"我们", "wm", false}, {"今天", string("jintian").substr(0, i)}});
     PressNext("jintian", i);
   }
-  uses_["我"] = {5, 0};
-  for (int i = 1; i <= 3; ++i) {
-    Show({{"我", "wo"}, {"今", string("jin").substr(0, i)}});
-    PressNext("jintian", i);
-  }
   EXPECT_TRUE(committed_.empty());
-  Show({{"我", "wo"}, {"今天", "jint"}});
-  Press('a');
-  EXPECT_TRUE(committed_.empty());
-  uses_["想"] = {5, 0};
-  for (int i = 1; i <= 2; ++i) {
-    Show({{"我", "wo"}, {"想", "xiang"}, {"今天", string("jintian").substr(0, i)}});
-    PressNext("jintian", i);
-  }
+  uses_["我"] = {50, 0};
+  uses_["想"] = {49, 0};
+  const auto type = [&] {
+    for (int i = 1; i <= 2; ++i) {
+      Show({{"我", "wo"},
+            {"想", "xiang"},
+            {"今天", string("jintian").substr(0, i)}});
+      PressNext("jintian", i);
+    }
+  };
+  type();
+  EXPECT_TRUE(committed_.empty()) << "one character needs a longer record";
+  Press(XK_Escape);
+  uses_["想"] = {50, 0};
+  type();
   EXPECT_EQ((vector<string>{"我想"}), committed_);
   EXPECT_EQ("ji", context()->input());
 }
@@ -229,7 +286,8 @@ TEST_F(RollingCommitTest, KeepsACompletePairOnBothSidesByDefault) {
     PressNext("wanshang", i);
   }
   EXPECT_TRUE(committed_.empty());
-  Make({{"rolling_commit/min_characters", "1"}});
+  Make({{"rolling_commit/min_characters", "1"},
+        {"rolling_commit/characters_ahead", "1"}});
   TypeOn(3);
   EXPECT_EQ((vector<string>{"我们今天"}), committed_);
 }
@@ -588,6 +646,7 @@ TEST_F(RollingCommitTest, ReadsItsThresholds) {
 class RollingCommitEngineTest : public ::testing::Test {
  protected:
   virtual bool require_history() const { return true; }
+  virtual string settings() const { return ""; }
 
   void SetUp() override {
     char path[] = "/tmp/rolling-commit-XXXXXX";
@@ -613,7 +672,7 @@ translator:
   disable_user_dict_for_patterns: ["^anpai$"]
 rolling_commit:
   enabled: true
-)" << (require_history() ? "  min_uses: 3\n" : "");
+)" << (require_history() ? "  min_uses: 3\n" : "") << settings();
     std::ofstream(root_ + "/rolling.dict.yaml")
         << "---\nname: rolling\nversion: '1.0'\nsort: original\n...\n"
         << "我们\two men\t100\n今天\tjin tian\t100\n晚上\twan shang\t100\n"
@@ -622,6 +681,8 @@ rolling_commit:
         << "先\txian\t100\n香\txiang\t100\n"
         << "我\two\t100\n优先\tyou xian\t100\n邮箱\tyou xiang\t100\n"
         << "有限\tyou xian\t1\n"
+        << "屈服\tqu fu\t300\n去\tqu\t300\n附近\tfu jin\t300\n"
+        << "的\tde\t900\n书店\tshu dian\t100\n"
         << "春夏秋冬\tchun xia qiu dong\t500\n"
         << "晚\twan\t1\n瓦\twa\t1\n";
     api_ = rime_get_api();
@@ -675,6 +736,20 @@ class RollingCommitFirstTest : public RollingCommitEngineTest {
  protected:
   bool require_history() const override { return false; }
 
+  // Each code is a word that the user confirms once.
+  void Choose(const vector<string>& codes, int times = 1) {
+    for (const auto& code : codes) {
+      for (int i = 0; i < times; ++i)
+        EXPECT_NE("", Type(code + " "));
+    }
+  }
+
+  bool Offers(const string& ticket) {
+    api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+    return !ticket.empty() && (ticket == Ticket("rolling_commit_open") ||
+                               ticket == Ticket("rolling_commit_check"));
+  }
+
   string Ticket(const char* name = "rolling_commit_offer") {
     char ticket[64] = {};
     if (!api_->get_property(id_, name, ticket, sizeof(ticket)))
@@ -702,6 +777,7 @@ class RollingCommitFirstTest : public RollingCommitEngineTest {
 };
 
 TEST_F(RollingCommitFirstTest, TypesAWayThroughTheLastWordWithoutASpace) {
+  Choose({"women", "jintian", "wanshang"});
   EXPECT_EQ("我们今天", Type("womenjintianwanshang"));
   ASSERT_STREQ("wanshang", api_->get_input(id_));
   const string ticket = Ticket();
@@ -722,7 +798,80 @@ TEST_F(RollingCommitFirstTest, KeepsTheMenuForExcludedSpellings) {
   EXPECT_EQ("安排", Type(" "));
 }
 
+TEST_F(RollingCommitFirstTest, AnUnfamiliarWordWaitsForTheUser) {
+  const string keys = "womenjintianwanshang";
+  EXPECT_EQ("", Type(keys));
+  const string ticket = Ticket();
+  EXPECT_FALSE(Offers(ticket));
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_STREQ(keys.c_str(), api_->get_input(id_));
+  EXPECT_EQ("我们今天晚上", Type(" "));
+}
+
+// Habit130/squirrel#234: 屈服 went out before 去附近 was fully typed.
+TEST_F(RollingCommitFirstTest, AShorterWordCannotTakeTheStartOfAPhrase) {
+  EXPECT_EQ("", Type("qufu"));
+  EXPECT_FALSE(Offers(Ticket()));
+  EXPECT_EQ("", Type("jindeshudian"));
+  EXPECT_EQ("去附近的书店", Type(" "));
+  // A real stop can finish 屈服 once it is the user's own word. Typing on
+  // still takes it back.
+  Choose({"qufu"});
+  EXPECT_EQ("", Type("qufu"));
+  const string ticket = Ticket();
+  EXPECT_TRUE(Offers(ticket));
+  EXPECT_EQ("", Type("j"));
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_EQ("", Type("indeshudian"));
+  EXPECT_STREQ("qufujindeshudian", api_->get_input(id_));
+}
+
+TEST_F(RollingCommitFirstTest, ARivalWithTheSameSpellingHoldsTheLastWord) {
+  Choose({"youxian"}, 2);
+  EXPECT_EQ("", Type("youxian"));
+  EXPECT_TRUE(Offers(Ticket()));
+  api_->clear_composition(id_);
+  for (int i = 0; i < 2; ++i)
+    EXPECT_NE("", Type("youxian2"));
+  EXPECT_EQ("", Type("youxian"));
+  const string ticket = Ticket();
+  EXPECT_FALSE(Offers(ticket));
+  EXPECT_EQ("", Finish(ticket));
+  EXPECT_STREQ("youxian", api_->get_input(id_));
+}
+
+TEST_F(RollingCommitFirstTest, MeasuresEveryOtherReading) {
+  Schema schema("luna_pinyin");
+  const rime::Ticket source(&schema, "translator");
+  the<Dictionary> dictionary(
+      Dictionary::Require("dictionary")->Create(source));
+  ASSERT_TRUE(dictionary->Load());
+  const ConversionMargin margin(dictionary.get(), nullptr, nullptr);
+  const auto measure = [&](const string& input, const vector<string>& words) {
+    return margin.Measure(input, words);
+  };
+  // 有限 is a hundred times rarer than 优先.
+  const auto common = measure("youxian", {"优先"});
+  const auto rare = measure("youxian", {"有限"});
+  ASSERT_EQ(1u, common.size());
+  ASSERT_EQ(1u, rare.size());
+  EXPECT_GT(common[0], 0);
+  EXPECT_LT(rare[0], 0);
+  // The g settles the syllable, and nothing else is spelled like this.
+  EXPECT_GT(measure("youxiang", {"邮箱"})[0], common[0]);
+  // The last word is open to more readings than the first.
+  const auto line = measure("womenyouxian", {"我们", "优先"});
+  ASSERT_EQ(2u, line.size());
+  EXPECT_GT(line[0], line[1]);
+  // Text that the letters cannot spell has no chance.
+  EXPECT_LT(measure("women", {"今天"})[0], -100);
+  EXPECT_TRUE(measure("", {"我们"}).empty());
+  EXPECT_TRUE(measure("women", {}).empty());
+  EXPECT_TRUE(measure("women;", {"我们"}).empty());
+}
+
 TEST_F(RollingCommitFirstTest, FinishesOnlyAnExactCompletePhraseOrSentence) {
+  Choose({"women", "jintian"});
   EXPECT_EQ("", Type("women"));
   EXPECT_EQ("我们", Finish(Ticket()));
   EXPECT_EQ("", Type("jin"));
@@ -739,6 +888,7 @@ TEST_F(RollingCommitFirstTest, FinishesOnlyAnExactCompletePhraseOrSentence) {
 }
 
 TEST_F(RollingCommitFirstTest, ChecksEverySyllableOfALongDictionaryPhrase) {
+  Choose({"chunxiaqiudong", "wanshang"});
   EXPECT_EQ("", Type("chunxiaqiud"));
   EXPECT_EQ("", Finish(Ticket()));
   EXPECT_STREQ("chunxiaqiud", api_->get_input(id_));
@@ -758,6 +908,7 @@ TEST_F(RollingCommitFirstTest, AStandaloneCharacterStaysEditable) {
 }
 
 TEST_F(RollingCommitFirstTest, DistinguishesOpenSyllablesFromAClosedSpelling) {
+  Choose({"youxian", "youxiang"});
   EXPECT_EQ("", Type("youxian"));
   const string first = Ticket();
   ASSERT_FALSE(first.empty());
@@ -779,6 +930,7 @@ TEST_F(RollingCommitFirstTest, DistinguishesOpenSyllablesFromAClosedSpelling) {
 }
 
 TEST_F(RollingCommitFirstTest, RefinementNeedsItsOwnMatchingResult) {
+  Choose({"youxian", "youxiang"});
   EXPECT_EQ("", Type("youxian"));
   const string ticket = Ticket();
   api_->set_property(id_, "rolling_commit_request", ticket.c_str());
@@ -799,6 +951,7 @@ TEST_F(RollingCommitFirstTest, RefinementNeedsItsOwnMatchingResult) {
 }
 
 TEST_F(RollingCommitFirstTest, TheNextLetterInvalidatesBothResults) {
+  Choose({"youxian", "youxiang"});
   EXPECT_EQ("", Type("youxian"));
   const string ticket = Ticket();
   api_->set_property(id_, "rolling_commit_request", ticket.c_str());
@@ -813,6 +966,7 @@ TEST_F(RollingCommitFirstTest, TheNextLetterInvalidatesBothResults) {
 }
 
 TEST_F(RollingCommitFirstTest, APersonalWordCanStillGrowOneMoreLetter) {
+  Choose({"youxian", "youxiang"});
   for (int i = 0; i < 3; ++i)
     EXPECT_EQ("优先", Type("youxian "));
   EXPECT_EQ("", Type("youxian"));
@@ -824,25 +978,31 @@ TEST_F(RollingCommitFirstTest, APersonalWordCanStillGrowOneMoreLetter) {
   EXPECT_EQ("邮箱", Finish(Ticket()));
 }
 
-TEST_F(RollingCommitFirstTest, HomophonesShareOneSpellingBoundary) {
-  EXPECT_EQ("优先", Type("youxian "));
-  EXPECT_EQ("有限", Type("youxian2"));
+// Look at the end of a spelling alone, whatever else the letters can mean.
+class RollingCommitBoundaryTest : public RollingCommitFirstTest {
+ protected:
+  string settings() const override { return "  min_margin: -1000\n"; }
+};
+
+TEST_F(RollingCommitBoundaryTest, HomophonesShareOneSpellingBoundary) {
+  Choose({"youxian"}, 4);
   for (int i = 0; i < 2; ++i)
-    EXPECT_EQ("邮箱", Type("youxiang "));
-  // Neither word alone matches the two continuations. Together they do.
+    EXPECT_EQ("有限", Type("youxian2"));
+  Choose({"youxiang"}, 5);
+  // Neither word alone matches the five continuations. Together they do.
   EXPECT_EQ("", Type("youxian"));
   const string ticket = Ticket();
-  ASSERT_FALSE(ticket.empty());
-  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  ASSERT_TRUE(Offers(ticket));
   EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
 }
 
-TEST_F(RollingCommitFirstTest, CommonContinuationDoesNotVetoAWholeSentence) {
-  for (int i = 0; i < 3; ++i)
-    EXPECT_EQ("邮箱", Type("youxiang "));
+TEST_F(RollingCommitBoundaryTest, CommonContinuationDoesNotVetoAWholeSentence) {
+  Choose({"wo"}, 50);
+  Choose({"youxian"});
+  Choose({"youxiang"}, 3);
   EXPECT_EQ("", Type("woyouxian"));
   const string ticket = Ticket();
-  api_->set_property(id_, "rolling_commit_request", ticket.c_str());
+  ASSERT_TRUE(Offers(ticket));
   EXPECT_EQ(ticket, Ticket("rolling_commit_open"));
   EXPECT_EQ("我优先", Finish(ticket));
 }
@@ -860,6 +1020,7 @@ TEST_F(RollingCommitFirstTest, APersonalContinuationStaysEditable) {
 }
 
 TEST_F(RollingCommitFirstTest, SelectionAndCancellationRetireOutstandingReads) {
+  Choose({"women"});
   for (const auto& action : {" ", ""}) {
     EXPECT_EQ("", Type("women"));
     const string ticket = Ticket();
@@ -877,6 +1038,7 @@ TEST_F(RollingCommitFirstTest, SelectionAndCancellationRetireOutstandingReads) {
 }
 
 TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
+  Choose({"women"});
   EXPECT_EQ("", Type("women"));
   const string first = Ticket();
   ASSERT_FALSE(first.empty());
@@ -909,6 +1071,7 @@ TEST_F(RollingCommitFirstTest, TicketsDoNotSurviveChangesOrEdits) {
 }
 
 TEST_F(RollingCommitFirstTest, OnlyTheCurrentTypingMenuCanBeCollapsed) {
+  Choose({"women"});
   EXPECT_EQ("", Type("wo"));
   const auto first = Ticket();
   ASSERT_FALSE(first.empty());

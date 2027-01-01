@@ -14,8 +14,10 @@
 namespace rime {
 
 class Context;
+class ConversionMargin;
 class Dictionary;
 struct DictEntry;
+class Grammar;
 class Menu;
 class TranslatorOptions;
 class UserDictionary;
@@ -28,7 +30,9 @@ struct WordUse {
 };
 
 // Commits the settled leading words of a long composition while the user types
-// on, and leaves the rest composing. Off by default. A word it isn't sure about
+// on, and leaves the rest composing. Off by default. Text in the client cannot
+// be taken back, so a word goes only when other readings of the same letters are
+// much less likely and the user has chosen it before. A word it isn't sure about
 // stops it, and it teaches nothing: only the user's own confirmations count.
 // See docs/rolling-commit.md.
 class RollingCommitProcessor : public Processor {
@@ -36,6 +40,9 @@ class RollingCommitProcessor : public Processor {
   using UseLookup = function<WordUse(const string& code,
                                      const string& word,
                                      const string& suffix)>;
+  using MarginLookup =
+      function<vector<double>(const string& input,
+                              const vector<string>& words)>;
 
   explicit RollingCommitProcessor(const Ticket& ticket);
   ~RollingCommitProcessor() override;
@@ -44,6 +51,7 @@ class RollingCommitProcessor : public Processor {
 
   bool active() const { return enabled_; }
   void set_lookup(UseLookup lookup) { lookup_ = std::move(lookup); }
+  void set_margins(MarginLookup margins) { margins_ = std::move(margins); }
 
  private:
   struct Word {
@@ -53,7 +61,6 @@ class RollingCommitProcessor : public Processor {
     bool full_spelling = false;
     bool familiar = false;
     bool rejected = false;
-    int extra_keys = -1;  // Unchecked until the first eligible key.
     string text;   // As displayed.
     string entry;  // As in the dictionary.
   };
@@ -66,6 +73,8 @@ class RollingCommitProcessor : public Processor {
   string OfferedText(Context* ctx, string* prefix = nullptr) const;
   enum class Boundary { kContinue, kOpen, kComplete };
   Boundary ClassifyBoundary(Context* ctx) const;
+  bool Familiar(const string& input, size_t start, const Word& word) const;
+  bool Certain(Context* ctx) const;
   void Request(Context* ctx);
   void Ready(Context* ctx, bool refined);
   void OnUpdate(Context* ctx);
@@ -82,7 +91,8 @@ class RollingCommitProcessor : public Processor {
   bool require_history_ = false;
   int min_characters_ = 2;
   int stable_keys_ = 2;
-  int characters_ahead_ = 1;
+  int characters_ahead_ = 2;
+  double min_margin_ = 3;
   bool finish_word_ = true;
   string expected_input_;
   string ticket_;
@@ -95,10 +105,13 @@ class RollingCommitProcessor : public Processor {
   string input_;
   vector<Word> words_;
   UseLookup lookup_;
+  MarginLookup margins_;
   vector<connection> connections_;
   the<TranslatorOptions> translator_;
   the<Dictionary> dictionary_;
   the<UserDictionary> user_dictionary_;
+  the<Grammar> grammar_;
+  the<ConversionMargin> margin_;
 };
 
 }  // namespace rime
